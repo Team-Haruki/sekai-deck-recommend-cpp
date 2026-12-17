@@ -45,7 +45,7 @@ void BaseDeckRecommend::findBestCardsSA(
         return;
     }
 
-    constexpr int MAX_CID = 27;
+    constexpr int MAX_CID = CHARACTER_ID_MAX + 1;
     // CardDetail结构体很大，这里只按指针归类，避免整块拷贝
     std::vector<const CardDetail*> charaCardDetails[MAX_CID] = {};
     for (const auto& card : cardDetails) {

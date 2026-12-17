@@ -45,6 +45,9 @@ void LiveCalculator::getSortedSkillDetails(
     }
 
     int cardNum = (int)deckDetail.cards.size();
+    // 技能位与歌曲技能分数表都是6个（5张卡+C位返场）
+    if (cardNum < 1 || cardNum > 5) [[unlikely]]
+        throw std::invalid_argument("Deck must have 1-5 cards for live score, got " + std::to_string(cardNum));
     auto& skills = out.details;
     skills.clear();
     skills.reserve(7);
@@ -115,7 +118,8 @@ void LiveCalculator::getSortedSkillDetails(
             skills[i].scoreUp = avgScoreUp;
     }
 
-    if (cardNum < 5) {
+    if (cardNum < 5 && !Enums::LiveType::isMulti(liveType)) {
+        // 多人live固定为1个自己+4个队友+返场共6个技能，不需要留空（否则超出6个技能分数位越界读）
         // 如果卡牌数量不足5张，中间技能需要留空
         // 将有效技能填充到前面、中间留空、第6个固定为C位
         skills.insert(skills.end() - 1, 5 - cardNum, DeckCardSkillDetail{});
@@ -176,14 +180,14 @@ LiveDetail LiveCalculator::getLiveDetailByDeck(
         life += it.lifeRecovery;
     }
     // 活跃加分
-    double powerSum = 5 * deckDetail.power.total;   // 默认复制5份自己
+    double powerSum = 5.0 * deckDetail.power.total;   // 默认复制5份自己
     if (multiPowerSum)
         powerSum = multiPowerSum;   // 指定总和
     if (multiTeammatePower.has_value())
-        powerSum = deckDetail.power.total + multiTeammatePower.value() * 4; // 指定队友综合力 自己+4*队友
+        powerSum = deckDetail.power.total + multiTeammatePower.value() * 4.0; // 指定队友综合力 自己+4*队友
     double activeBonus = Enums::LiveType::isMulti(liveType) ? 5 * 0.015 * powerSum : 0;
     return LiveDetail{
-        int(rate * deckDetail.power.total * 4 + activeBonus),
+        saturatingInt(rate * deckDetail.power.total * 4 + activeBonus),
         musicMeta.music_time,
         std::min(2000, life + 1000),
         musicMeta.tap_count
@@ -192,6 +196,8 @@ LiveDetail LiveCalculator::getLiveDetailByDeck(
 
 DeckCardSkillDetail LiveCalculator::getMultiLiveSkill(const DeckDetail &deckDetail)
 {
+    if (deckDetail.cards.empty())
+        throw std::invalid_argument("Deck must have at least 1 card for multi live skill");
     // 多人技能加分效果计算规则：C位100%发动、其他位置20%发动
     double scoreUp = 0;
     for (size_t i = 0; i < deckDetail.cards.size(); ++i) {
@@ -208,6 +214,9 @@ DeckCardSkillDetail LiveCalculator::getMultiLiveSkill(const DeckDetail &deckDeta
 std::optional<std::vector<DeckCardSkillDetail>> LiveCalculator::getSoloLiveSkill(const std::vector<LiveSkill> &liveSkills, const std::vector<DeckCardDetail> &skillDetails)
 {
     if (liveSkills.empty()) return std::nullopt;
+    // 最多6个技能位（5张卡+C位返场），超出会写越界
+    if (liveSkills.size() > 6)
+        throw std::invalid_argument("Live skills must have at most 6 entries, got " + std::to_string(liveSkills.size()));
     std::vector<DeckCardSkillDetail> skills = {};
     for (const auto &liveSkill : liveSkills) {
         skills.push_back(findOrThrow(skillDetails, [&](const DeckCardDetail &it) {

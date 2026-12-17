@@ -107,6 +107,23 @@ be validated with the local harness in `tools/bench/` (see its README):
 Fixtures (masterdata, music metas, user suite) are local-only and must
 never be committed.
 
+## Safety Checks (sanitizers, fuzzing, hardening)
+
+Commands and details are in `tools/bench/README.md` (加固、消毒器与 fuzz):
+
+- Native builds are hardened by default (`SEKAI_HARDENING`: stack protector,
+  zero-initialized locals); standard-library assertions cost ~4-10% on hot
+  paths and are opt-in (`-DSEKAI_HARDENING_STDLIB=ON`).
+- `-DSEKAI_SANITIZE=address,undefined|thread -DSEKAI_BUILD_DRIVERS=ON` builds
+  sanitized modules plus `tools/sanitize/engine_stress`; run Python against
+  them through `tools/sanitize/run_python.sh` (preloads the runtime).
+- `-DSEKAI_FUZZ=ON` (clang with libFuzzer) builds the `fuzz/` harnesses;
+  `tools/sanitize/run_fuzzers.sh` runs them. Seeds and base data in `fuzz/`
+  are synthetic (`fuzz/make_seeds.py`); never put real fixtures there.
+- Known, still-open UB is listed in `tools/sanitize/ubsan.supp`; remove the
+  entry in the change that fixes it. clang-tidy (`.clang-tidy`) is
+  informational and compared against `tools/sanitize/clang_tidy_baseline.txt`.
+
 ## Git Commits
 
 All commit subjects must follow:

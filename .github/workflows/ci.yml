@@ -95,6 +95,124 @@ jobs:
           path: coverage/
           retention-days: 3
 
+  # ASan+UBSan and TSan builds of the native module (clang + libstdc++ from apt). ASan runs
+  # the binding unittests and the engine driver; TSan runs the concurrency drivers.
+  # LLVM is pinned to the ubuntu-24.04 apt version; the runner's default mmap ASLR entropy
+  # (32 bits) breaks LLVM 18's sanitizer runtimes, hence the sysctl.
+  sanitizers:
+    name: Sanitizers (${{ matrix.s.label }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        s:
+          - { label: ASan+UBSan, sanitize: "address,undefined" }
+          - { label: TSan, sanitize: thread }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-18 libclang-rt-18-dev ninja-build
+      - run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Build
+        env:
+          SAN: ${{ matrix.s.sanitize }}
+        run: |
+          cmake -S . -B build/san -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DSEKAI_SANITIZE="$SAN" -DSEKAI_BUILD_DRIVERS=ON -DPython_EXECUTABLE="$(command -v python)"
+          cmake --build build/san --parallel 4
+      - name: Binding tests + engine driver (ASan+UBSan)
+        if: matrix.s.sanitize != 'thread'
+        run: |
+          tools/sanitize/run_python.sh build/san python -m unittest discover -s tests -p 'test_binding*.py'
+          ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
+            UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1:suppressions=$PWD/tools/sanitize/ubsan.supp" \
+            build/san/tools/sanitize/engine_stress --threads 2 --iterations 1
+      - name: Concurrency drivers (TSan)
+        if: matrix.s.sanitize == 'thread'
+        run: |
+          TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
+            build/san/tools/sanitize/engine_stress --threads 4 --iterations 2 --phases pool,shared
+          tools/sanitize/run_python.sh build/san python tools/sanitize/py_concurrency.py --threads 6 --rounds 2
+
+  # libFuzzer smoke: each harness for FUZZ_SECONDS from the synthetic seeds in fuzz/corpus.
+  fuzz:
+    name: Fuzz (${{ matrix.harness }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: [fuzz_userdata, fuzz_masterdata, fuzz_options, fuzz_musicmetas]
+    env:
+      FUZZ_SECONDS: "60"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-18 libclang-rt-18-dev ninja-build
+      - run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Build
+        env:
+          HARNESS: ${{ matrix.harness }}
+        run: |
+          cmake -S . -B build/fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DSEKAI_FUZZ=ON -DPython_EXECUTABLE="$(command -v python)"
+          cmake --build build/fuzz --parallel 4 --target "$HARNESS"
+      - name: Fuzz
+        env:
+          HARNESS: ${{ matrix.harness }}
+        run: tools/sanitize/run_fuzzers.sh build/fuzz "$FUZZ_SECONDS" "$HARNESS"
+      - if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fuzz-artifacts-${{ matrix.harness }}
+          path: |
+            build/fuzz/fuzz-artifacts/
+            build/fuzz/fuzz-*.log
+          retention-days: 7
+
+  # Curated clang-tidy (.clang-tidy), counted per check against
+  # tools/sanitize/clang_tidy_baseline.txt. Informational: not part of CI OK.
+  clang-tidy:
+    name: clang-tidy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-18 clang-tidy-18
+      - run: |
+          cmake -S . -B build/tidy -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
+            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 -DPython_EXECUTABLE="$(command -v python)"
+      - name: clang-tidy
+        env:
+          CLANG_TIDY: clang-tidy-18
+          JOBS: "4"
+        run: |
+          set +e
+          tools/sanitize/clang_tidy.sh build/tidy > build/tidy/summary.txt; rc=$?
+          cat build/tidy/summary.txt
+          { echo '### clang-tidy'; echo '```'; cat build/tidy/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
   sonar:
     name: Sonar
     needs: [coverage]
@@ -111,7 +229,7 @@ jobs:
   ci-ok:
     name: CI OK # the only required status check
     if: always()
-    needs: [wheels, wasm, coverage, sonar, workflows]
+    needs: [wheels, wasm, coverage, sonar, workflows, sanitizers, fuzz]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

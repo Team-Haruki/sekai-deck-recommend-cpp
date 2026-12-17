@@ -2,6 +2,7 @@
 #define CARD_CALCULATOR_H
 
 #include "data-provider/data-provider.h"
+#include <array>
 #include "card-information/card-service.h"
 #include "card-information/card-detail-map.h"
 #include "card-information/card-power-calculator.h"
@@ -152,6 +153,18 @@ public:
         const UserCard& card,
         int eventId,
         int specialCharacterId,
+        bool masterMax = false,
+        bool skillMax = false,
+        bool requireSpecialUnitMatch = true
+    );
+
+    /**
+     * 获取对于每个角色（下标1-26）的wl支援卡牌，下标0不使用
+     * 结果与逐个角色调用getSupportDeckCard一致
+     */
+    std::array<SupportDeckCard, 27> getSupportDeckCardForAllCharacters(
+        const UserCard& card,
+        int eventId,
         bool masterMax = false,
         bool skillMax = false,
         bool requireSpecialUnitMatch = true

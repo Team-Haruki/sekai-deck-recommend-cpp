@@ -140,8 +140,10 @@ repository.
   wheel per OS (linux x64 manylinux, Windows x64 with clang-cl + Ninja, macOS
   arm64), the WebAssembly build + `npm pack` (`scripts/ci/build-npm.sh`, emsdk
   pinned), the coverage build (`scripts/ci/coverage.sh`: instrumented native
-  module, unittest, gcovr) feeding `Sonar`, and actionlint. The aggregate job
-  **`CI OK`** is the only required status check.
+  module, unittest, gcovr) feeding `Sonar`, ASan+UBSan and TSan runs
+  (`sanitizers`), 60 s libFuzzer smoke per harness (`fuzz`), a non-blocking
+  `clang-tidy` report, and actionlint. The aggregate job **`CI OK`** (which
+  includes `sanitizers` and `fuzz`) is the only required status check.
 - `release.yml` (`Release`): bump `version` in `pyproject.toml` and
   `npm/haruki-sekai-deck-recommend-cpp/package.json` in a PR → merge and wait for
   `CI OK` on `master` → push the tag `v<version>`. `release-gate` refuses a tag that
@@ -242,6 +244,23 @@ be validated with the local harness in `tools/bench/` (see its README):
 
 Fixtures (masterdata, music metas, user suite) are local-only and must
 never be committed.
+
+## Safety Checks (sanitizers, fuzzing, hardening)
+
+Commands and details are in `tools/bench/README.md` (加固、消毒器与 fuzz):
+
+- Native builds are hardened by default (`SEKAI_HARDENING`: stack protector,
+  zero-initialized locals); standard-library assertions cost ~4-10% on hot
+  paths and are opt-in (`-DSEKAI_HARDENING_STDLIB=ON`).
+- `-DSEKAI_SANITIZE=address,undefined|thread -DSEKAI_BUILD_DRIVERS=ON` builds
+  sanitized modules plus `tools/sanitize/engine_stress`; run Python against
+  them through `tools/sanitize/run_python.sh` (preloads the runtime).
+- `-DSEKAI_FUZZ=ON` (clang with libFuzzer) builds the `fuzz/` harnesses;
+  `tools/sanitize/run_fuzzers.sh` runs them. Seeds and base data in `fuzz/`
+  are synthetic (`fuzz/make_seeds.py`); never put real fixtures there.
+- Known, still-open UB is listed in `tools/sanitize/ubsan.supp`; remove the
+  entry in the change that fixes it. clang-tidy (`.clang-tidy`) is
+  informational and compared against `tools/sanitize/clang_tidy_baseline.txt`.
 
 ## Git Commits
 

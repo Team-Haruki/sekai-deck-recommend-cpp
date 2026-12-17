@@ -265,8 +265,9 @@ static bool isTop1000WorldBloomHonor(const Honor& honor) {
      || !std::all_of(rankText.begin(), rankText.end(), [](unsigned char ch) { return std::isdigit(ch); })) {
         return false;
     }
-    const int rank = std::stoi(rankText);
-    return rank > 0 && rank <= 1000;
+    // 位数过多（溢出int）的排名肯定不在前1000内
+    const auto rank = parseDecimalInt(rankText);
+    return rank.has_value() && *rank > 0 && *rank <= 1000;
 }
 
 static void addFakeWorldBloomFinale(MasterData& md, int turn) {
@@ -361,8 +362,13 @@ static void addFakeWorldBloomFinale(MasterData& md, int turn) {
              || !std::all_of(partText.begin(), partText.end(), [](unsigned char ch) { return std::isdigit(ch); })) {
                 continue;
             }
-            int part = std::stoi(partText);
-            int chapter = std::stoi(chapterText);
+            auto partValue = parseDecimalInt(partText);
+            auto chapterValue = parseDecimalInt(chapterText);
+            if (!partValue || !chapterValue) {
+                continue;
+            }
+            int part = *partValue;
+            int chapter = *chapterValue;
             for (const auto& worldBloom : md.worldBlooms) {
                 if (!sourceEventIds.count(worldBloom.eventId)
                  || worldBloom.chapterNo != chapter
@@ -861,11 +867,11 @@ int MasterData::getEventScoreCeiling() const
     constexpr int defaultEventScoreCeiling = 5500000;
     for (const auto& config : configs) {
         if (config.configKey == "event_score_ceiling") {
-            try {
-                return std::stoi(config.value);
-            } catch (const std::exception&) {
+            auto value = parseDecimalInt(config.value);
+            if (!value || *value < 0) {
                 throw std::runtime_error("Invalid configs.event_score_ceiling value: " + config.value);
             }
+            return *value;
         }
     }
     return defaultEventScoreCeiling;

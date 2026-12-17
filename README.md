@@ -75,7 +75,7 @@ options = DeckRecommendOptions()
 # optimizing target in ["score", "power", "skill", "bonus"], default is "score"
 options.target = "score"
 
-# one of ["dfs", "ga", "dfs_ga", "rl", "sa"], default is "ga"
+# one of ["dfs", "ga", "dfs_ga", "rl", "sa", "xbb"], default is "ga"
 # ("dfs" for challenge live types).
 #   dfs    - exact branch-and-bound; for score target on marathon/banner events
 #            and challenge live it completes the full card pool in ~100ms with
@@ -84,6 +84,9 @@ options.target = "score"
 #            recommended for high-throughput services
 #   dfs_ga - adaptive: exact DFS result when it completes in budget,
 #            GA refinement otherwise
+#   xbb    - exact branch-and-bound over attribute/unit contexts; returns the
+#            exact top-`limit` decks (ties at the last place may differ),
+#            usually within a few milliseconds; not for bonus_list targets
 #   ga     - genetic algorithm baseline; sa - legacy simulated annealing
 options.algorithm = "ga"   
 
@@ -110,6 +113,20 @@ result = sekai_deck_recommend.recommend(options)
 ```
 
 For more details of options, please refer the docstring of `sekai_deck_recommend.DeckRecommendOptions`
+
+### Input limits
+
+Both bindings (Python and wasm) reject invalid input with an exception instead
+of crashing, and share these limits:
+
+- user data: 256 MiB per string/file; each master data file or string: 512 MiB;
+  music metas: 256 MiB; a music score JSON: 64 MiB; a wasm options JSON: 512 MiB
+- `limit` in [1, 10000], `ga_options.pop_size` in [1, 1000000],
+  `ga_options.parent_size` in [1, pop_size], `target_bonus_list` entries in
+  [0, 100000]; floating-point options must be finite
+- `calculate_exact_live` power in [1, 10000000]
+- `update_*` / user-data loads are all-or-nothing: a failed load keeps the
+  previously loaded data
 
 ## WebAssembly npm package
 

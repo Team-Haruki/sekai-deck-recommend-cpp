@@ -102,12 +102,18 @@ def scenarios():
         'dfsga-marathon-multi':    dict(live_type='multi', event_id=marathon, algorithm='dfs_ga', target='score'),
         'dfsga-challenge':         dict(live_type='challenge', challenge_live_character_id=1, algorithm='dfs_ga', target='score'),
         'sa-marathon-multi':       dict(live_type='multi', event_id=marathon, algorithm='sa', target='score'),
+        'xbb-marathon-multi':      dict(live_type='multi', event_id=marathon, algorithm='xbb', target='score'),
+        'xbb-marathon-solo-skill': dict(live_type='solo', event_id=marathon, algorithm='xbb', target='skill'),
+        'xbb-marathon-member3':    dict(live_type='multi', event_id=marathon, algorithm='xbb', target='score', member=3),
+        'xbb-marathon-mysekai':    dict(live_type='mysekai', event_id=marathon, algorithm='xbb', target='score'),
+        'xbb-challenge':           dict(live_type='challenge', challenge_live_character_id=1, algorithm='xbb', target='score'),
     }
     if wl_event is not None:
         s['ga-wl-multi-score'] = dict(live_type='multi', event_id=wl_event, algorithm='ga', target='score', world_bloom_character_id=wl_char)
         s['bonuslist-wl-easy'] = dict(live_type='multi', event_id=wl_event, algorithm='dfs', target='bonus', target_bonus_list=[345], world_bloom_character_id=wl_char)
         s['bonuslist-wl-hard'] = dict(live_type='multi', event_id=wl_event, algorithm='dfs', target='bonus', target_bonus_list=[225], world_bloom_character_id=wl_char)
         s['bonuslist-wl-multi'] = dict(live_type='multi', event_id=wl_event, algorithm='dfs', target='bonus', target_bonus_list=[300, 345], world_bloom_character_id=wl_char)
+        s['xbb-wl-multi-score'] = dict(live_type='multi', event_id=wl_event, algorithm='xbb', target='score', world_bloom_character_id=wl_char)
         s['bonuslist-wl-miss'] = dict(live_type='multi', event_id=wl_event, algorithm='dfs', target='bonus', target_bonus_list=[999], world_bloom_character_id=wl_char)
     if finale_event is not None:
         s['ga-finale-support'] = dict(
@@ -119,6 +125,8 @@ def scenarios():
             limit=1,
             member=2,
         )
+        s['xbb-finale-free-leader'] = dict(live_type='multi', event_id=finale_event, algorithm='xbb', target='score')
+        s['xbb-finale-forced-leader'] = dict(live_type='multi', event_id=finale_event, algorithm='xbb', target='score', forcedLeaderCharacterId=17)
     return s
 
 

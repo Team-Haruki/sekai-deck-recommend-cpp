@@ -3,6 +3,7 @@
 
 #include "data-provider/data-provider.h"
 #include "card-information/card-service.h"
+#include <array>
 #include <optional>
 
 
@@ -30,6 +31,17 @@ public:
         const UserCard& userCard,
         int eventId,
         int specialCharacterId,
+        bool requireSpecialUnitMatch = true
+    );
+
+    /**
+     * 一次算出单张卡牌对每个角色（下标1-26）的支援加成，下标0不使用
+     * 与逐个角色调用getCardSupportDeckBonus的结果完全一致（含求和顺序），
+     * 但卡牌、稀有度、专精和技能等级只查一次，供终章为所有队长角色构建支援列表
+     */
+    std::array<std::optional<double>, 27> getCardSupportDeckBonusForAllCharacters(
+        const UserCard& userCard,
+        int eventId,
         bool requireSpecialUnitMatch = true
     );
 

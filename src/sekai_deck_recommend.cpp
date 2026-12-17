@@ -12,7 +12,10 @@
 
 #include "common/parallel-utils.h"
 #include <chrono>
+#include <cmath>
+#include <filesystem>
 #include <fstream>
+#include <system_error>
 #include <tuple>
 
 #include <pybind11/pybind11.h>
@@ -49,6 +52,7 @@ static const std::set<std::string> VALID_ALGORITHMS = {
     "ga",
     "dfs_ga",
     "rl",
+    "xbb",
 };
 
 static const std::set<std::string> VALID_MUSIC_DIFFS = {
@@ -127,18 +131,87 @@ static const std::set<std::string> VALID_SKILL_ORDER_CHOOSE_STRATEGIES = {
     "specific",
 };
 
+// 输入规模与数值上限（与wasm绑定保持一致）。本地基准：用户数据套件约16 MiB、
+// 引擎读取的最大masterdata文件cards.json约36 MiB、music metas约2.3 MiB，均留10倍以上余量
+static constexpr std::size_t MAX_USER_DATA_BYTES = std::size_t(256) << 20;
+static constexpr std::size_t MAX_MASTER_DATA_FILE_BYTES = std::size_t(512) << 20;
+static constexpr std::size_t MAX_MUSIC_METAS_BYTES = std::size_t(256) << 20;
+static constexpr std::size_t MAX_MUSIC_SCORE_BYTES = std::size_t(64) << 20;
+// limit会被引擎乘以最多8倍用于种子/候选池，且结果全部常驻内存
+static constexpr int MAX_RECOMMEND_LIMIT = 10000;
+// 默认种群10000；种群与子代各占一份内存
+static constexpr int MAX_GA_POP_SIZE = 1000000;
+// 加成百分比，引擎内部会乘2
+static constexpr int MAX_TARGET_BONUS = 100000;
+// 综合力/实效上限：避免live分数换算为int时溢出
+static constexpr int MAX_DECK_POWER = 10000000;
+static constexpr int MAX_SKILL_SCORE_UP = 1000;
+static constexpr int MAX_SKILL_LIFE_RECOVERY = 10000;
+static constexpr double MAX_BONUS_RATE = 100000.0;
+
+static void check_input_size(std::size_t size, std::size_t limit, const std::string& what) {
+    if (size > limit)
+        throw std::invalid_argument(what + " is too large: " + std::to_string(size)
+            + " bytes (limit " + std::to_string(limit) + " bytes).");
+}
+
+// 文件不存在等情况交给后续加载报错，这里只拦截超大文件
+static void check_file_size(const std::string& path, std::size_t limit, const std::string& what) {
+    std::error_code ec;
+    auto size = std::filesystem::file_size(path, ec);
+    if (!ec)
+        check_input_size(static_cast<std::size_t>(size), limit, what + " " + path);
+}
+
+static void check_master_data_dir_sizes(const std::string& baseDir) {
+    std::error_code ec;
+    std::filesystem::directory_iterator it(baseDir, ec), end;
+    for (; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() != ".json")
+            continue;
+        std::error_code sizeEc;
+        auto size = it->file_size(sizeEc);
+        if (!sizeEc)
+            check_input_size(static_cast<std::size_t>(size), MAX_MASTER_DATA_FILE_BYTES,
+                "master data file " + it->path().string());
+    }
+}
+
+static void check_finite(double value, const std::string& name) {
+    if (!std::isfinite(value))
+        throw std::invalid_argument("Invalid " + name + ": must be a finite number.");
+}
+
+static void check_int_range(long long value, long long lo, long long hi, const std::string& name) {
+    if (value < lo || value > hi)
+        throw std::invalid_argument("Invalid " + name + ": " + std::to_string(value)
+            + " (must be between " + std::to_string(lo) + " and " + std::to_string(hi) + ").");
+}
+
+static void check_double_range(double value, double lo, double hi, const std::string& name) {
+    check_finite(value, name);
+    if (value < lo || value > hi)
+        throw std::invalid_argument("Invalid " + name + ": " + std::to_string(value)
+            + " (must be between " + std::to_string(lo) + " and " + std::to_string(hi) + ").");
+}
+
 // 用户数据缓存
 struct PyUserData {
     std::shared_ptr<UserData> user_data;
 
+    // 先解析到新对象，成功后再替换，失败时保留原先已加载的数据
     void load_from_file(const std::string& path) {
-        user_data = std::make_shared<UserData>();
-        user_data->loadFromFile(path);
+        check_file_size(path, MAX_USER_DATA_BYTES, "user data file");
+        auto loaded = std::make_shared<UserData>();
+        loaded->loadFromFile(path);
+        user_data = std::move(loaded);
     }
 
     void load_from_bytes(const std::string& bytes) {
-        user_data = std::make_shared<UserData>();
-        user_data->loadFromString(bytes);
+        check_input_size(bytes.size(), MAX_USER_DATA_BYTES, "user data");
+        auto loaded = std::make_shared<UserData>();
+        loaded->loadFromString(bytes);
+        user_data = std::move(loaded);
     }
 };
 
@@ -836,7 +909,21 @@ static py::dict live_exact_detail_to_py(const LiveExactDetail& detail) {
     return result;
 }
 
+// recommend_music输入卡组的数值校验（卡牌数量由live计算本身校验）
+static void validate_music_deck_from_py(const PyRecommendDeck& pyDeck) {
+    check_int_range(pyDeck.total_power, 0, MAX_DECK_POWER, "deck total_power");
+    check_double_range(pyDeck.event_bonus_rate, 0, MAX_BONUS_RATE, "deck event_bonus_rate");
+    check_double_range(pyDeck.support_deck_bonus_rate, 0, MAX_BONUS_RATE, "deck support_deck_bonus_rate");
+    check_finite(pyDeck.multi_live_score_up, "deck multi_live_score_up");
+    for (const auto& card : pyDeck.cards) {
+        check_int_range(card.skill_score_up, 0, MAX_SKILL_SCORE_UP, "card skill_score_up");
+        check_int_range(card.skill_life_recovery, 0, MAX_SKILL_LIFE_RECOVERY, "card skill_life_recovery");
+        check_finite(card.event_bonus_rate, "card event_bonus_rate");
+    }
+}
+
 static DeckDetail deck_detail_from_py(const PyRecommendDeck& pyDeck) {
+    validate_music_deck_from_py(pyDeck);
     DeckDetail deck{};
     deck.power = DeckPowerDetail{
         .base = pyDeck.base_power,
@@ -872,9 +959,10 @@ static DeckDetail deck_detail_from_py(const PyRecommendDeck& pyDeck) {
             .episode1Read = pyCard.episode1_read,
             .episode2Read = pyCard.episode2_read,
             .afterTraining = pyCard.after_training,
+            // 只查不插：任意字符串不能撑大全局枚举表；未知值不参与live计算，按0处理
             .defaultImage = pyCard.default_image.empty()
                 ? 0
-                : mapEnum(EnumMap::defaultImage, pyCard.default_image),
+                : findEnum(EnumMap::defaultImage, pyCard.default_image).value_or(0),
             .hasCanvasBonus = pyCard.has_canvas_bonus,
         });
     }
@@ -934,12 +1022,20 @@ class SekaiDeckRecommend {
         bool required
     ) const {
         auto userdata = std::make_shared<UserData>();
-        if (pyoptions.user_data.has_value())
+        if (pyoptions.user_data.has_value()) {
             userdata = pyoptions.user_data.value().user_data;
-        else if (pyoptions.user_data_file_path.has_value())
+            // 默认构造的DeckRecommendUserData尚未加载，空指针会在引擎内解引用崩溃
+            if (!userdata)
+                throw std::invalid_argument("user_data has not been loaded: call load_from_file() or load_from_bytes() first.");
+        }
+        else if (pyoptions.user_data_file_path.has_value()) {
+            check_file_size(pyoptions.user_data_file_path.value(), MAX_USER_DATA_BYTES, "user data file");
             userdata->loadFromFile(pyoptions.user_data_file_path.value());
-        else if (pyoptions.user_data_str.has_value())
+        }
+        else if (pyoptions.user_data_str.has_value()) {
+            check_input_size(pyoptions.user_data_str.value().size(), MAX_USER_DATA_BYTES, "user_data_str");
             userdata->loadFromString(pyoptions.user_data_str.value());
+        }
         else if (required)
             throw std::invalid_argument("Either user_data / user_data_file_path / user_data_str is required.");
         return userdata;
@@ -1008,15 +1104,7 @@ class SekaiDeckRecommend {
         Region region = REGION_ENUM_MAP.at(pyoptions.region.value());
 
         // user data
-        auto userdata = std::make_shared<UserData>();
-        if (pyoptions.user_data.has_value())
-            userdata = pyoptions.user_data.value().user_data;
-        else if (pyoptions.user_data_file_path.has_value())
-            userdata->loadFromFile(pyoptions.user_data_file_path.value());
-        else if (pyoptions.user_data_str.has_value()) 
-            userdata->loadFromString(pyoptions.user_data_str.value());
-        else 
-            throw std::invalid_argument("Either user_data / user_data_file_path / user_data_str is required.");
+        auto userdata = load_user_data_from_py(pyoptions, true);
 
         // region master data and music metas
         auto regionData = snapshot_region_data(region, pyoptions.region.value(), true);
@@ -1171,6 +1259,8 @@ class SekaiDeckRecommend {
             if (pyoptions.target_bonus_list.value_or(std::vector<int>{}).size()) {
                 if (config.target != RecommendTarget::Bonus)
                     throw std::invalid_argument("target_bonus_list is only valid for bonus target.");
+                for (int bonus : pyoptions.target_bonus_list.value())
+                    check_int_range(bonus, 0, MAX_TARGET_BONUS, "target bonus");
                 config.bonusList = pyoptions.target_bonus_list.value();
             } else {
                 config.bonusList = {};
@@ -1238,6 +1328,8 @@ class SekaiDeckRecommend {
                 config.algorithm = RecommendAlgorithm::DFS_GA;
             else if (algorithm == "rl")
                 config.algorithm = RecommendAlgorithm::RL;
+            else if (algorithm == "xbb")
+                config.algorithm = RecommendAlgorithm::XBB;
 
             // filter other unit
             if (pyoptions.filter_other_unit.has_value()) {
@@ -1263,7 +1355,7 @@ class SekaiDeckRecommend {
             // limit
             if (pyoptions.limit.has_value()) {
                 config.limit = pyoptions.limit.value();
-                if (config.limit < 1)
+                if (config.limit < 1 || config.limit > MAX_RECOMMEND_LIMIT)
                     throw std::invalid_argument("Invalid limit: " + std::to_string(config.limit));
             }
             else {
@@ -1361,6 +1453,7 @@ class SekaiDeckRecommend {
             if (pyoptions.multi_live_score_up_lower_bound.has_value()) {
                 if (!Enums::LiveType::isMulti(options.liveType))
                     throw std::invalid_argument("multi_live_score_up_lower_bound is only valid for multi live.");
+                check_finite(pyoptions.multi_live_score_up_lower_bound.value(), "multi live score up lower bound");
                 config.multiScoreUpLowerBound = pyoptions.multi_live_score_up_lower_bound.value();
             }
 
@@ -1459,12 +1552,12 @@ class SekaiDeckRecommend {
 
                 if (sa_options.start_temprature.has_value())
                     config.saStartTemperature = sa_options.start_temprature.value();
-                if (config.saStartTemperature < 0)
+                if (!std::isfinite(config.saStartTemperature) || config.saStartTemperature < 0)
                     throw std::invalid_argument("Invalid sa start temperature: " + std::to_string(config.saStartTemperature));
 
                 if (sa_options.cooling_rate.has_value())
                     config.saCoolingRate = sa_options.cooling_rate.value();
-                if (config.saCoolingRate < 0 || config.saCoolingRate > 1)
+                if (!std::isfinite(config.saCoolingRate) || config.saCoolingRate < 0 || config.saCoolingRate > 1)
                     throw std::invalid_argument("Invalid sa cooling rate: " + std::to_string(config.saCoolingRate));
 
                 if (sa_options.debug.has_value())
@@ -1493,7 +1586,7 @@ class SekaiDeckRecommend {
 
                 if (ga_options.pop_size.has_value())
                     config.gaPopSize = ga_options.pop_size.value();
-                if (config.gaPopSize < 1)
+                if (config.gaPopSize < 1 || config.gaPopSize > MAX_GA_POP_SIZE)
                     throw std::invalid_argument("Invalid ga pop size: " + std::to_string(config.gaPopSize));
 
                 if (ga_options.parent_size.has_value())
@@ -1508,16 +1601,17 @@ class SekaiDeckRecommend {
 
                 if (ga_options.crossover_rate.has_value())
                     config.gaCrossoverRate = ga_options.crossover_rate.value();
-                if (config.gaCrossoverRate < 0 || config.gaCrossoverRate > 1)
+                if (!std::isfinite(config.gaCrossoverRate) || config.gaCrossoverRate < 0 || config.gaCrossoverRate > 1)
                     throw std::invalid_argument("Invalid ga crossover rate: " + std::to_string(config.gaCrossoverRate));
 
                 if (ga_options.base_mutation_rate.has_value())
                     config.gaBaseMutationRate = ga_options.base_mutation_rate.value();
-                if (config.gaBaseMutationRate < 0 || config.gaBaseMutationRate > 1)
+                if (!std::isfinite(config.gaBaseMutationRate) || config.gaBaseMutationRate < 0 || config.gaBaseMutationRate > 1)
                     throw std::invalid_argument("Invalid ga base mutation rate: " + std::to_string(config.gaBaseMutationRate));
 
                 if (ga_options.no_improve_iter_to_mutation_rate.has_value())
                     config.gaNoImproveIterToMutationRate = ga_options.no_improve_iter_to_mutation_rate.value();
+                check_finite(config.gaNoImproveIterToMutationRate, "ga no improve iter to mutation rate");
             }
 
             options.config = config;
@@ -1595,13 +1689,18 @@ public:
     SekaiDeckRecommend& operator=(SekaiDeckRecommend&&) = delete;
     ~SekaiDeckRecommend() = default;
 
+    // update_*均先加载到新对象、成功后再替换：加载失败时该区服保留原数据，不会留下半加载状态。
+    // 加载仍在写锁内进行，与之前一样和并发的recommend互斥
+
     // 从指定目录更新区服masterdata数据
     void update_masterdata(const std::string& base_dir, const std::string& region) {
         std::unique_lock<std::shared_mutex> lock(engine_mutex);
         if (!REGION_ENUM_MAP.count(region)) 
             throw std::invalid_argument("Invalid region: " + region);
-        region_masterdata[REGION_ENUM_MAP.at(region)] = std::make_shared<MasterData>();
-        region_masterdata[REGION_ENUM_MAP.at(region)]->loadFromFiles(base_dir);
+        check_master_data_dir_sizes(base_dir);
+        auto masterData = std::make_shared<MasterData>();
+        masterData->loadFromFiles(base_dir);
+        region_masterdata[REGION_ENUM_MAP.at(region)] = std::move(masterData);
     }
 
     // 从指定string的dict更新区服masterdata数据
@@ -1613,9 +1712,11 @@ public:
         for (const auto& item : dict) {
             std::string key = item.first.cast<std::string>();
             data[key] = item.second.cast<std::string>();
+            check_input_size(data[key].size(), MAX_MASTER_DATA_FILE_BYTES, "master data string " + key);
         }
-        region_masterdata[REGION_ENUM_MAP.at(region)] = std::make_shared<MasterData>();
-        region_masterdata[REGION_ENUM_MAP.at(region)]->loadFromStrings(data);
+        auto masterData = std::make_shared<MasterData>();
+        masterData->loadFromStrings(data);
+        region_masterdata[REGION_ENUM_MAP.at(region)] = std::move(masterData);
     }
 
     // 从指定文件更新区服musicmetas数据
@@ -1623,8 +1724,10 @@ public:
         std::unique_lock<std::shared_mutex> lock(engine_mutex);
         if (!REGION_ENUM_MAP.count(region)) 
             throw std::invalid_argument("Invalid region: " + region);
-        region_musicmetas[REGION_ENUM_MAP.at(region)] = std::make_shared<MusicMetas>();
-        region_musicmetas[REGION_ENUM_MAP.at(region)]->loadFromFile(file_path);
+        check_file_size(file_path, MAX_MUSIC_METAS_BYTES, "music metas file");
+        auto musicMetas = std::make_shared<MusicMetas>();
+        musicMetas->loadFromFile(file_path);
+        region_musicmetas[REGION_ENUM_MAP.at(region)] = std::move(musicMetas);
     }
 
     // 从指定string更新区服musicmetas数据
@@ -1632,23 +1735,17 @@ public:
         std::unique_lock<std::shared_mutex> lock(engine_mutex);
         if (!REGION_ENUM_MAP.count(region)) 
             throw std::invalid_argument("Invalid region: " + region);
-        region_musicmetas[REGION_ENUM_MAP.at(region)] = std::make_shared<MusicMetas>();
-        region_musicmetas[REGION_ENUM_MAP.at(region)]->loadFromString(s);
+        check_input_size(s.size(), MAX_MUSIC_METAS_BYTES, "music metas string");
+        auto musicMetas = std::make_shared<MusicMetas>();
+        musicMetas->loadFromString(s);
+        region_musicmetas[REGION_ENUM_MAP.at(region)] = std::move(musicMetas);
     }
 
     std::vector<PyRecommendSupportDeckCard> get_world_bloom_support_cards(const PyDeckRecommendOptions& pyoptions) const {
         Region region = get_region_from_py(pyoptions.region);
         auto regionData = snapshot_region_data(region, pyoptions.region.value(), false);
 
-        auto userdata = std::make_shared<UserData>();
-        if (pyoptions.user_data.has_value())
-            userdata = pyoptions.user_data.value().user_data;
-        else if (pyoptions.user_data_file_path.has_value())
-            userdata->loadFromFile(pyoptions.user_data_file_path.value());
-        else if (pyoptions.user_data_str.has_value())
-            userdata->loadFromString(pyoptions.user_data_str.value());
-        else
-            throw std::invalid_argument("Either user_data / user_data_file_path / user_data_str is required.");
+        auto userdata = load_user_data_from_py(pyoptions, true);
 
         int eventId = 0;
         if (pyoptions.event_id.has_value()) {
@@ -1659,7 +1756,7 @@ public:
                 throw std::invalid_argument("Invalid world bloom finale turn: " + std::to_string(turn));
             eventId = turn == 2
                 ? legacyWorldBloom2FinaleEventId
-                : region_masterdata[region]->getWorldBloomFakeFinaleEventId(turn);
+                : regionData.masterData->getWorldBloomFakeFinaleEventId(turn);
         } else if (pyoptions.world_bloom_event_turn.has_value()) {
             int turn = pyoptions.world_bloom_event_turn.value();
             if (turn < 1 || turn > 3)
@@ -1767,6 +1864,10 @@ public:
             throw std::invalid_argument("multi_live_teammate_score_up is only valid for multi live.");
         if (pyoptions.multi_live_teammate_power.has_value() && !Enums::LiveType::isMulti(liveType))
             throw std::invalid_argument("multi_live_teammate_power is only valid for multi live.");
+        if (pyoptions.multi_live_teammate_score_up.has_value())
+            check_int_range(pyoptions.multi_live_teammate_score_up.value(), 0, 1000, "multi live teammate score up");
+        if (pyoptions.multi_live_teammate_power.has_value())
+            check_int_range(pyoptions.multi_live_teammate_power.value(), 0, 10000000, "multi live teammate power");
 
         MusicRecommend recommend(dataProvider);
         auto result = recommend.recommendMusic(
@@ -1801,6 +1902,14 @@ public:
         auto regionData = snapshot_region_data(regionEnum, region, false);
         if (!VALID_LIVE_TYPES.count(live_type) || live_type == "mysekai")
             throw std::invalid_argument("Invalid live type: " + live_type);
+        // 与wasm一致：综合力必须为正；上限避免内部power*5溢出
+        if (power <= 0) throw std::invalid_argument("power must be positive.");
+        check_int_range(power, 1, MAX_DECK_POWER, "power");
+        for (double skill : skills)
+            check_finite(skill, "skill");
+        check_input_size(music_score_json.size(), MAX_MUSIC_SCORE_BYTES, "music score");
+        if (fever_music_score_json.has_value())
+            check_input_size(fever_music_score_json->size(), MAX_MUSIC_SCORE_BYTES, "fever music score");
 
         DataProvider dataProvider{
             regionEnum,
@@ -2114,7 +2223,13 @@ PYBIND11_MODULE(sekai_deck_recommend, m) {
             py::arg("multi_sum_power") = 0,
             py::arg("fever_music_score_json") = py::none()
         )
-        .def("recommend", &SekaiDeckRecommend::recommend, py::call_guard<py::gil_scoped_release>())
+        // 释放GIL前先在持有GIL时复制options：否则其他Python线程可在搜索期间改写同一个
+        // DeckRecommendOptions对象（数据竞争）。recommend_batch的list参数在转换时已逐项复制
+        .def("recommend", [](SekaiDeckRecommend& self, const PyDeckRecommendOptions& pyoptions) {
+            PyDeckRecommendOptions optionsCopy = pyoptions;
+            py::gil_scoped_release release;
+            return self.recommend(optionsCopy);
+        })
         .def("recommend_batch", &SekaiDeckRecommend::recommend_batch, py::call_guard<py::gil_scoped_release>());
 
     m.def("set_engine_thread_count", &setEngineThreadCount,

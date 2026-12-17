@@ -24,6 +24,7 @@ public:
         userMysekaiGates = other.userMysekaiGates;
         userWorldBloomSupportDecks = other.userWorldBloomSupportDecks;
         userCharacterFinalChapterHonorEventBonusMap = other.userCharacterFinalChapterHonorEventBonusMap;
+        sortedUserHonorIds = other.sortedUserHonorIds;
         finalChapterHonorInited = other.finalChapterHonorInited;
     }
 
@@ -45,6 +46,8 @@ public:
     // 多个并发recommend共享同一份UserData，初始化状态必须挂在共享对象上
     //（DataProvider按值拷贝，其inited标志不跨请求共享）并加锁保护
     std::map<int, double> userCharacterFinalChapterHonorEventBonusMap;
+    // 升序的用户称号ID（含重复），与上面同一处初始化；用于终章称号加成的逐卡查询
+    std::vector<int> sortedUserHonorIds;
     mutable std::mutex finalChapterHonorInitMutex;
     bool finalChapterHonorInited = false;
 

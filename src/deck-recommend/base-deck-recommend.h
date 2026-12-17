@@ -21,7 +21,8 @@ enum class RecommendAlgorithm {
     SA,
     GA,
     DFS_GA,
-    RL
+    RL,
+    XBB
 };
 
 struct DeckRecommendConfig {
@@ -360,6 +361,32 @@ public:
         std::optional<int> eventId = std::nullopt,
         const std::vector<CardDetail>& fixedCards = {},
         const std::vector<std::vector<const CardDetail*>>* seedDecks = nullptr
+    );
+
+    /**
+     * 使用XBB（上下文松弛的精确分支定界）寻找最佳卡组
+     * 叶子用getBestPermutation精确评估，未超时时结果为精确Top-K（与第K名同值的卡组不保证取舍）
+     * （按分数高到低排序）
+     * @param cardDetails 参与计算的卡牌
+     * @param supportCards 每个对应角色的排序后的支援队伍卡牌
+     * @param scoreFunc 获得分数的公式
+     * @param dfsInfo 结果与超时信息
+     * @param honorBonus 称号加成
+     * @param eventConfig 活动设置
+     * @param musicMeta 歌曲信息
+     * @param fixedCards 固定卡牌
+     */
+    void findBestCardsXBB(
+        int liveType,
+        const DeckRecommendConfig& config,
+        const std::vector<CardDetail>& cardDetails,
+        std::map<int, std::vector<SupportDeckCard>>& supportCards,
+        const std::function<Score(const DeckDetail&)>& scoreFunc,
+        RecommendCalcInfo& dfsInfo,
+        int honorBonus,
+        const EventConfig& eventConfig,
+        const MusicMeta& musicMeta,
+        const std::vector<CardDetail>& fixedCards
     );
 
     /**

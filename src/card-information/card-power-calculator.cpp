@@ -95,7 +95,17 @@ DeckCardPowerDetail CardPowerCalculator::getPower(const Card &card, const BasePo
 {
     int base = sumPower(basePower);
     int areaItemBonus = getAreaItemBonusPower(userAreaItemLevels, basePower, card.characterId, unit, sameUnit, card.attr, sameAttr);
-    int total = base + areaItemBonus + characterBonus + fixtureBonus + gateBonus;
+    // 单卡实际综合力在5万量级；超出±1e8必然是异常数据，直接报错，保证卡组5张求和不会int溢出
+    constexpr long long CARD_POWER_LIMIT = 100000000;
+    long long sum = 0;
+    for (long long part : {(long long)base, (long long)areaItemBonus, (long long)characterBonus, (long long)fixtureBonus, (long long)gateBonus}) {
+        if (part > CARD_POWER_LIMIT || part < -CARD_POWER_LIMIT)
+            throw std::runtime_error("Card " + std::to_string(card.id) + " power is out of range (check master data / user data bonus values)");
+        sum += part;
+    }
+    if (sum > CARD_POWER_LIMIT || sum < -CARD_POWER_LIMIT)
+        throw std::runtime_error("Card " + std::to_string(card.id) + " power is out of range (check master data / user data bonus values)");
+    int total = (int)sum;
     return DeckCardPowerDetail{
         base,
         areaItemBonus,
@@ -348,8 +358,7 @@ int CardPowerCalculator::getFixtureBonusPower(const BasePower &basePower, int ch
     if (limit.has_value())
         rate = std::min(rate, double(limit.value()));
     // 按各个综合分别计算加成，其中totalBonusRate单位是0.1%
-    int total = sumPower(basePower) * rate * 0.001;
-    return std::floor(total);
+    return saturatingInt(sumPower(basePower) * rate * 0.001);
 }
 
 int CardPowerCalculator::getGateBonusPower(const BasePower &basePower, const std::vector<MysekaiGateBonus> &userGateBonuses, const std::vector<int> &cardUnits)

@@ -2,7 +2,7 @@ export type SekaiRegion = "jp" | "tw" | "en" | "kr" | "cn"
 
 export type RecommendTarget = "score" | "skill" | "power" | "bonus"
 
-export type RecommendAlgorithm = "sa" | "dfs" | "ga" | "dfs_ga" | "rl"
+export type RecommendAlgorithm = "sa" | "dfs" | "ga" | "dfs_ga" | "rl" | "xbb"
 
 export type MusicDifficulty = "easy" | "normal" | "hard" | "expert" | "master" | "append"
 
@@ -73,7 +73,9 @@ export interface GaOptions {
   debug?: boolean
   max_iter?: number
   max_no_improve_iter?: number
+  /** Integer in [1, 1000000]; default 10000. */
   pop_size?: number
+  /** Integer in [1, pop_size]; default 1000. */
   parent_size?: number
   elite_size?: number
   crossover_rate?: number
@@ -104,11 +106,13 @@ export interface RecommendOptions {
   event_type?: EventType
   target?: RecommendTarget
   algorithm?: RecommendAlgorithm
+  /** Integers in [0, 100000]. */
   target_bonus_list?: number[]
   custom_bonus_attr?: EventAttr
   custom_bonus_character_ids?: number[]
   custom_bonus_character_support_units?: Record<string, Exclude<UnitType, "piapro">>
   filter_other_unit?: boolean
+  /** Integer in [1, 10000]; default 10. */
   limit?: number
   member?: number
   fixed_cards?: number[]
@@ -223,6 +227,7 @@ export interface MusicScore {
 export interface ExactLiveOptions {
   region: SekaiRegion
   live_type: Exclude<LiveType, "mysekai">
+  /** Integer in [1, 10000000]. */
   power: number
   skills: number[]
   music_score: MusicScore | string
@@ -302,6 +307,13 @@ export interface WorldBloomSupportCard {
   default_image?: string
 }
 
+/**
+ * Input limits (shared with the Python binding): option fields must have their declared JSON
+ * types (integers must be integers, booleans must be booleans) or the call throws an Error;
+ * user data is limited to 256 MiB, each master data value to 512 MiB, music metas to 256 MiB,
+ * a music score to 64 MiB and an options JSON string to 512 MiB. A failed load/update keeps
+ * the previously loaded data for that region.
+ */
 export interface RawSekaiDeckRecommendInstance {
   updateMasterdataFromObject(data: Record<string, unknown>, region: SekaiRegion): void
   updateMusicmetasFromString(data: string, region: SekaiRegion): void

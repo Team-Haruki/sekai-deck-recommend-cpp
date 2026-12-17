@@ -7,6 +7,8 @@
 #include <array>
 #include <cmath>
 #include <numeric>
+#include <stdexcept>
+#include <string>
 
 DeckBonusInfo DeckCalculator::getDeckBonus(
     const std::vector<const CardDetail *> &deckCards,
@@ -214,6 +216,10 @@ void DeckCalculator::forEachDeckDetail(
     MultiUnitBonusEvaluation multiUnitEval
 )
 {
+    // 下面按卡位使用定长5的数组；组合/属性/角色的取值范围已在CardCalculator::getCardDetail校验
+    if (cardDetails.empty() || cardDetails.size() > 5) [[unlikely]]
+        throw std::invalid_argument("Deck must have 1-5 cards, got " + std::to_string(cardDetails.size()));
+
     // 活动加成
     auto eventBonusInfo = getDeckBonus(cardDetails, eventType, eventId);
     
@@ -319,15 +325,25 @@ void DeckCalculator::forEachDeckDetail(
         // 吸分技能效果(max)
         auto current = cardDetail.skill.get(Enums::Unit::ref, 1, 1);
         current.scoreUp += current.scoreUpReferenceMax;   
-        if (current.skillId != s2.skillId && current.scoreUp > s1.scoreUp) {
-            s1 = current;
-            needEnumerate = true;   // 吸分技能需要枚举
+        if (current.skillId != s2.skillId) {
+            if (current.scoreUp > s1.scoreUp) {
+                s1 = current;
+                needEnumerate = true;   // 吸分技能需要枚举
+            }
+        } else if (current.hasScoreUpReference && current.scoreUp > s2.scoreUp) {
+            // 未特训的BFes卡只有花前技能，s2取到的是同一技能的保底值；吸分是它唯一的状态，不用枚举
+            s2 = current;
         }
         // 异组技能效果
         current = cardDetail.skill.get(Enums::Unit::diff, unit_num - 1, 1);
-        if (current.skillId != s2.skillId && current.scoreUp > s1.scoreUp) {
-            s1 = current;
-            needEnumerate = false;  // 异组技能不需要枚举
+        if (current.skillId != s2.skillId) {
+            if (current.scoreUp > s1.scoreUp) {
+                s1 = current;
+                needEnumerate = false;  // 异组技能不需要枚举
+            }
+        } else if (current.scoreUp > s2.scoreUp) {
+            // 同上：未特训的VS BFes卡的异组加成
+            s2 = current;
         }
 
         // 记录有双技能的位置
@@ -385,9 +401,12 @@ void DeckCalculator::forEachDeckDetail(
                     m = std::min(std::floor(m * s.scoreUpReferenceRate / 100.), s.scoreUpReferenceMax);
                     memberSkillMaxs.push_back(m);
                 }
-                // 不同选择策略
+                // 不同选择策略；单卡卡组（挑战live卡不足时）没有可吸取的成员，吸取值保持0
                 double chosenSkillMax = 0;
-                if (skillReferenceChooseStrategy == SkillReferenceChooseStrategy::Max) 
+                if (memberSkillMaxs.empty()) {
+                    // 空集合不能取max/min，也不能除以0
+                }
+                else if (skillReferenceChooseStrategy == SkillReferenceChooseStrategy::Max) 
                     chosenSkillMax = *std::max_element(memberSkillMaxs.begin(), memberSkillMaxs.end());
                 else if (skillReferenceChooseStrategy == SkillReferenceChooseStrategy::Min)
                     chosenSkillMax = *std::min_element(memberSkillMaxs.begin(), memberSkillMaxs.end());

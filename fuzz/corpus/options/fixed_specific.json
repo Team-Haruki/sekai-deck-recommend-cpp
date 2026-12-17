@@ -1,0 +1,1 @@
+{"region":"jp","music_id":1,"music_diff":"expert","limit":3,"timeout_ms":50,"live_type":"multi","event_id":300,"fixed_cards":[1,2],"fixed_characters":[1],"skill_order_choose_strategy":"specific","specific_skill_order":[4,3,2,1,0],"multi_live_teammate_score_up":200,"multi_live_teammate_power":250000,"algorithm":"dfs"}

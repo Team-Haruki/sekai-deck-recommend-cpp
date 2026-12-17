@@ -1,0 +1,29 @@
+# Curated safety-oriented checks (bug patterns, error handling, analyzer core).
+# Style/readability checks are intentionally off. CI runs this non-blocking and
+# compares the count against tools/sanitize/clang_tidy_baseline.txt; see AGENTS.md.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-branch-clone,
+  -bugprone-macro-parentheses,
+  -bugprone-reserved-identifier,
+  cert-err33-c,
+  cert-err34-c,
+  cert-err52-cpp,
+  cert-err58-cpp,
+  cert-err60-cpp,
+  clang-analyzer-core.*,
+  clang-analyzer-cplusplus.*,
+  clang-analyzer-unix.*,
+  clang-analyzer-deadcode.DeadStores,
+  concurrency-mt-unsafe,
+  misc-throw-by-value-catch-by-reference,
+  misc-unconventional-assign-operator,
+  performance-move-const-arg,
+  performance-noexcept-move-constructor
+WarningsAsErrors: ''
+HeaderFilterRegex: '.*/src/.*'
+FormatStyle: none

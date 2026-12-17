@@ -65,3 +65,86 @@ std::optional<double> CardBloomEventCalculator::getCardSupportDeckBonus(
     }
     return total;
 }
+
+std::array<std::optional<double>, 27> CardBloomEventCalculator::getCardSupportDeckBonusForAllCharacters(
+    const UserCard &userCard,
+    int eventId,
+    bool requireSpecialUnitMatch
+)
+{
+    std::array<std::optional<double>, 27> result{};
+    const Card* cardPtr = dataProvider.masterData->findCardById(userCard.cardId);
+    if (cardPtr == nullptr) {
+        throw ElementNoFoundError("Support Deck Card not found for cardId=" + std::to_string(userCard.cardId));
+    }
+    const Card& card = *cardPtr;
+
+    // 哪些角色的团队包含这张卡
+    std::array<bool, 27> matched{};
+    matched.fill(true);
+    if (requireSpecialUnitMatch) {
+        auto& gameCharacterUnits = dataProvider.masterData->gameCharacterUnits;
+        auto cardUnits = this->cardService.getCardUnits(card);
+        for (int characterId = 1; characterId <= 26; ++characterId) {
+            auto specialUnit = findOrThrow(gameCharacterUnits, [&](const GameCharacterUnit& it) {
+                    return it.gameCharacterId == characterId;
+                }, [&]() { return "Game character unit not found for gameCharacterId=" + std::to_string(characterId); }
+            ).unit;
+            matched[characterId] = std::find(cardUnits.begin(), cardUnits.end(), specialUnit) != cardUnits.end();
+        }
+    }
+    bool anyMatched = false;
+    for (int characterId = 1; characterId <= 26; ++characterId) anyMatched |= matched[characterId];
+    if (!anyMatched) return result;
+
+    auto turn = dataProvider.masterData->getWorldBloomEventTurn(eventId);
+    auto& worldBloomSupportDeckBonuses = (
+        turn == 1 ? dataProvider.masterData->worldBloomSupportDeckBonusesWL1 :
+        turn == 2 ? dataProvider.masterData->worldBloomSupportDeckBonusesWL2 :
+                    dataProvider.masterData->worldBloomSupportDeckBonusesWL3
+    );
+    auto& bonus = findOrThrow(worldBloomSupportDeckBonuses, [&](const WorldBloomSupportDeckBonus& it) {
+            return it.cardRarityType == card.cardRarityType; 
+        }, [&]() { return "World Bloom Support Deck Bonus not found for cardRarityType=" + std::to_string(card.cardRarityType); }
+    );
+    auto characterBonus = [&](int type) {
+        return findOrThrow(bonus.worldBloomSupportDeckCharacterBonuses, [&](const WorldBloomSupportDeckCharacterBonus& it) { 
+                return it.worldBloomSupportDeckCharacterType == type; 
+            }, [&]() { return "World Bloom Support Deck Character Bonus not found for type=" + std::to_string(type); }
+        ).bonusRate;
+    };
+    std::optional<double> specificBonus, othersBonus;
+    double masterRankBonus = findOrThrow(bonus.worldBloomSupportDeckMasterRankBonuses, [&](const WorldBloomSupportDeckMasterRankBonus& it) { 
+            return it.masterRank == userCard.masterRank; 
+        }, [&]() { return "World Bloom Support Deck Master Rank Bonus not found for masterRank=" + std::to_string(userCard.masterRank); }
+    ).bonusRate;
+    double skillLevelBonus = findOrThrow(bonus.worldBloomSupportDeckSkillLevelBonuses, [&](const WorldBloomSupportDeckSkillLevelBonus& it) { 
+            return it.skillLevel == userCard.skillLevel; 
+        }, [&]() { return "World Bloom Support Deck Skill Level Bonus not found for skillLevel=" + std::to_string(userCard.skillLevel); }
+    ).bonusRate;
+
+    for (int characterId = 1; characterId <= 26; ++characterId) {
+        if (!matched[characterId]) continue;
+        // 与getCardSupportDeckBonus相同的求和顺序
+        double total = 0;
+        if (card.characterId == characterId) {
+            if (!specificBonus) specificBonus = characterBonus(Enums::WorldBloomSupportDeckCharacterType::specific);
+            total += *specificBonus;
+        } else {
+            if (!othersBonus) othersBonus = characterBonus(Enums::WorldBloomSupportDeckCharacterType::others);
+            total += *othersBonus;
+        }
+        total += masterRankBonus;
+        total += skillLevelBonus;
+        result[characterId] = total;
+    }
+    // 上一期WL卡牌额外加成
+    for (const auto& limitedBonus : dataProvider.masterData->worldBloomSupportDeckUnitEventLimitedBonuses) {
+        if (limitedBonus.eventId == eventId && limitedBonus.cardId == card.id
+            && limitedBonus.gameCharacterId >= 1 && limitedBonus.gameCharacterId <= 26
+            && result[limitedBonus.gameCharacterId].has_value()) {
+            *result[limitedBonus.gameCharacterId] += limitedBonus.bonusRate;
+        }
+    }
+    return result;
+}
