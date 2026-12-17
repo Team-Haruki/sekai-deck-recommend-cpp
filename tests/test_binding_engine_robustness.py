@@ -1,5 +1,6 @@
 """Engine-side robustness tests: malformed masterdata/options must give readable errors, never crashes."""
 
+import itertools
 import json
 import math
 import threading
@@ -111,6 +112,53 @@ class EngineRobustnessBase(unittest.TestCase):
 
     def base_cards(self):
         return {card_id: character_id for card_id, character_id in zip(range(1, 6), (1, 5, 9, 13, 17))}
+
+
+class XbbConstraintTests(EngineRobustnessBase):
+    def test_required_characters_with_fixed_cards_and_free_slots(self):
+        data = pinned_marathon_master_data()
+        cards = {1000 + i: ch for i, ch in enumerate((1, 5, 9, 13, 17, 2) * 2)}
+        candidates = [wl3_test_card(cid, ch) for cid, ch in cards.items()]
+        # Distinct subset sums make the exact Top-K order independent of tie handling.
+        for i, card in enumerate(candidates):
+            card["cardParameters"][0]["power"] += 1 << i
+        data["eventDeckBonuses"] = "[]"
+        data["eventCards"] = json.dumps([
+            {"id": cid, "eventId": PINNED_EVENT_ID, "cardId": cid, "bonusRate": 1 << i, "leaderBonusRate": 0}
+            for i, cid in enumerate(cards)
+        ])
+        add_cards(data, candidates)
+        engine = self.make_engine(data)
+        for required, fixed in (([], []), ([1, 5, 9, 13, 17], []), ([1, 9, 13], [1000]), ([9, 5], [1004])):
+            valid = []
+            for ids in itertools.combinations(cards, 5):
+                chars = {cards[cid] for cid in ids}
+                if len(chars) == 5 and chars.issuperset(required) and set(ids).issuperset(fixed):
+                    valid.append(ids)
+            valid.sort(key=lambda ids: sum(1 << (cid - 1000) for cid in ids), reverse=True)
+            for target in ("power", "bonus"):
+                with self.subTest(required=required, fixed=fixed, target=target):
+                    options = self.options(
+                        cards, algorithm="xbb", target=target, limit=10,
+                        fixed_characters=required, fixed_cards=fixed,
+                    )
+                    decks = engine.recommend(options).decks
+                    self.assertEqual([tuple(sorted(c.card_id for c in d.cards)) for d in decks], valid[:10])
+                    if required:
+                        self.assertTrue(all(cards[d.cards[0].card_id] == required[0] for d in decks))
+
+    def test_all_required_characters_honor_timeout(self):
+        data = pinned_marathon_master_data()
+        required = [1, 5, 9, 13, 17]
+        cards = {1000 + i: ch for i, ch in enumerate(required * 8)}
+        add_cards(data, [wl3_test_card(cid, ch) for cid, ch in cards.items()])
+        engine = self.make_engine(data)
+        # With no free slots, all 8**5 choices go through the required-character loop.
+        # Check for partial results without asserting wall time on a shared runner.
+        options = self.options(cards, algorithm="xbb", fixed_characters=required, limit=10000, timeout_ms=1)
+        decks = engine.recommend(options).decks
+        self.assertGreater(len(decks), 0)
+        self.assertLess(len(decks), options.limit)
 
 
 class CardEnumRangeTests(EngineRobustnessBase):

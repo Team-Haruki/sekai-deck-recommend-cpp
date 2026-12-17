@@ -284,8 +284,8 @@ struct XbbModel {
 
 // 按角色（组）去重的 top-5
 struct XbbTop5 {
-    double v[5];
-    int g[5];
+    double v[5]{};
+    int g[5]{};
     int cnt = 0;
     void add(int grp, double val, std::vector<double>& gmax) {
         if (val <= gmax[grp]) return;
@@ -313,6 +313,33 @@ struct XbbTop5 {
         out[0] = 0;
         for (int i = 1; i <= 5; ++i) out[i] = i <= cnt ? out[i - 1] + v[i - 1] : -1e300;
     }
+    double sum(int r) const {
+        double total = 0;
+        for (int i = 0; i < r; ++i) total += v[i];
+        return total;
+    }
+    // 已选 k 人最多占用前五中的 k 个组，剩余至少能覆盖 5-k 个空位。
+    double sumExcluding(uint64_t mask, int r) const {
+        double sum = 0;
+        for (int i = 0; i < cnt; ++i) {
+            if ((mask >> g[i]) & 1) continue;
+            sum += v[i];
+            if (--r == 0) return sum;
+        }
+        return -1e300;
+    }
+};
+
+// 在已选卡之外，剩余槽位各指标独立的乐观上界。
+struct XbbRemainder {
+    double p = 0, s = 0, b = 0, w = 0, w2 = 0;
+    std::array<double, 5> skills{};
+};
+
+struct RequiredSlot {
+    int character;
+    std::vector<int> candidates;
+    XbbRemainder after;
 };
 
 struct XbbCtx {
@@ -322,7 +349,7 @@ struct XbbCtx {
     const XbbCtx* base = nullptr;
     // 基础上下文缓存的与队长无关的根统计量
     double topP = 0, topS = 0, maxS = 0;
-    std::array<double, 6> rootSp{}, rootSs{};
+    std::vector<double> leaderMax;
     std::array<double, 5> rootSsv{};
     std::vector<const CardDetail*> cd;
     std::vector<int> ci;   // 在 cards 中的下标
@@ -331,15 +358,17 @@ struct XbbCtx {
     std::vector<double> p, s, b, w;
     std::vector<std::array<double, 6>> sp, ss, sb, sw, sw2;  // 后缀按组去重的 top-r 累加和
     std::vector<std::array<double, 5>> ssv;                  // 后缀 top-5 技能值（单人槽位分配用）
-    std::vector<double> smax;                                // 后缀最大技能
+    std::vector<XbbTop5> bonusTop;                           // 加成目标按已选角色收紧
     // 同团人数技能卡：叶子处按实际人数收紧
     std::vector<char> special;
     std::vector<double> sOther;
     bool hasSpecial = false;
     double constB = 0;
+    double topB = 0;
     double wP = 0, wS = 0, wB = 0;
     double w2P = 0, w2S = 0, w2B = 0;  // Bonus / Power 目标的次键割权重（纯分数梯度）
     double rootUB = -1e300;
+    bool refined = false;
 };
 
 struct XbbNode {
@@ -415,15 +444,31 @@ public:
                 resetContextState();
                 buildContexts();
                 double ub = -1e300;
-                for (auto& c : ctxs) prepareCtx(c), ub = std::max(ub, c.rootUB);
+                for (auto& c : ctxs) {
+                    c.rootUB = rootBox(c);
+                    ub = std::max(ub, c.rootUB);
+                }
                 leaders.push_back({ch, ub, std::move(ctxs), std::move(sup)});
             }
-            std::stable_sort(leaders.begin(), leaders.end(), [](const LeaderState& a, const LeaderState& b) { return a.ub > b.ub; });
-            for (auto& leader : leaders) {
-                if (stopped || pruned(leader.ub)) break;
+            // 割界只会降低盒界。反复收紧当前第一名，直到其排名确定。
+            // max_element 在同分时取首次出现者，与原来逐队长稳定排序一致。
+            auto byBound = [](const XbbCtx& a, const XbbCtx& b) { return a.rootUB < b.rootUB; };
+            while (!stopped && !leaders.empty()) {
+                auto& leader = *std::max_element(leaders.begin(), leaders.end(),
+                    [](const LeaderState& a, const LeaderState& b) { return a.ub < b.ub; });
+                if (leader.ub <= -1e299 || pruned(leader.ub)) break;
                 setLeader(leader.ch);
+                auto& best = *std::max_element(leader.ctxs.begin(), leader.ctxs.end(), byBound);
+                if (!best.refined) {
+                    prepareCtx(best);
+                    leader.ub = std::max_element(leader.ctxs.begin(), leader.ctxs.end(), byBound)->rootUB;
+                    continue;
+                }
                 ctxs = std::move(leader.ctxs);
                 sup = std::move(leader.sup);
+                leader.ub = -1e300;
+                for (auto& c : ctxs)
+                    if (!c.refined && !pruned(c.rootUB)) prepareCtx(c);
                 searchContexts();
             }
             return;
@@ -485,6 +530,10 @@ private:
         double thr = threshold();
         if (quantum > 0) return ub < thr + quantum - 1e-6;
         return ub <= thr;
+    }
+    // 新增的剪枝保留临界同分项，避免改变原遍历顺序下的堆更新和同分取舍。
+    bool strictlyWorse(double ub) const {
+        return ub + std::abs(ub) * 1e-12 + 1e-9 < threshold();
     }
 
     // ---- 每张卡在某个上下文里的乐观值
@@ -667,7 +716,13 @@ private:
             c.n = baseCtx.n;
             c.constB = supportTop;
             c.b.resize(c.n);
-            for (int i = 0; i < c.n; ++i) c.b[i] = bonusTab[baseCtx.ci[i]];
+            XbbTop5 tb;
+            std::vector<double> gb(challenge ? c.n : 32, -1e300);
+            for (int i = 0; i < c.n; ++i) {
+                c.b[i] = bonusTab[baseCtx.ci[i]];
+                tb.add(baseCtx.grp[i], c.b[i], gb);
+            }
+            c.topB = tb.sum(member);
             ctxs.push_back(std::move(c));
         }
     }
@@ -697,6 +752,21 @@ private:
             if (all) sharedUnit = u, poolOneUnitNonPiapro = true;
         }
         std::vector<std::array<double, 3>> skillTab(cards.size(), {-1.0, -1.0, -1.0});
+        // 每张卡只分入适用的上下文，保留原卡池顺序。
+        std::vector<int> buckets[ATTR_ENUM_MAX][UNIT_MAX];
+        for (int i = 0; i < int(cards.size()); ++i) {
+            const auto& card = cards[i];
+            buckets[0][0].push_back(i);
+            if (member != 5) continue;
+            buckets[card.attr][0].push_back(i);
+            for (int u : card.units) {
+                auto& mixed = buckets[0][u];
+                if (!mixed.empty() && mixed.back() == i) continue;
+                mixed.push_back(i);
+                buckets[card.attr][u].push_back(i);
+            }
+        }
+        baseCtxs.reserve(attrs.size() * units.size());
         for (int a : attrs)
             for (int u : units) {
                 if (member == 5) {
@@ -705,22 +775,27 @@ private:
                     if (u == piapro && poolOneUnitNonPiapro) continue;
                     if (u != 0 && u != piapro && poolOneUnitNonPiapro && u != sharedUnit) continue;
                 }
+                const auto& ids = buckets[a][u];
+                if (int(ids.size()) < member) continue;
                 XbbCtx c;
                 c.attr = a;
                 c.unit = u;
                 bool ctxHasVS = false, ctxHasSupport = false;
-                for (auto& card : cards) {
-                    if (a != 0 && card.attr != a) continue;
-                    if (u != 0 && std::find(card.units.begin(), card.units.end(), u) == card.units.end()) continue;
+                for (int ci : ids) {
+                    const auto& card = cards[ci];
                     if (getCardCharacterUnit(card) == piapro) ctxHasVS = true;
                     if (getCardSupportUnit(card) != Enums::Unit::none) ctxHasSupport = true;
+                    if (ctxHasVS && ctxHasSupport) break;
                 }
-                for (size_t ci = 0; ci < cards.size(); ++ci) {
-                    auto& card = cards[ci];
-                    if (a != 0 && card.attr != a) continue;
-                    if (u != 0 && std::find(card.units.begin(), card.units.end(), u) == card.units.end()) continue;
+                c.cd.reserve(ids.size());
+                c.ci.reserve(ids.size());
+                c.grp.reserve(ids.size());
+                c.p.reserve(ids.size());
+                c.s.reserve(ids.size());
+                for (int ci : ids) {
+                    const auto& card = cards[ci];
                     c.cd.push_back(&card);
-                    c.ci.push_back(int(ci));
+                    c.ci.push_back(ci);
                     c.grp.push_back(challenge ? int(c.cd.size()) - 1 : card.characterId);
                     c.charMask |= 1ULL << card.characterId;
                     c.p.push_back(powerUB(card, u, a != 0, ctxHasVS, ctxHasSupport));
@@ -730,8 +805,7 @@ private:
                 }
                 c.n = int(c.cd.size());
                 // 可行性：互异组数足够，包含固定卡（固定角色按队长另行检查）
-                std::unordered_set<int> groups(c.grp.begin(), c.grp.end());
-                if (int(groups.size()) < member) continue;
+                if (!challenge && std::popcount(c.charMask) < member) continue;
                 bool ok = true;
                 for (auto& fc : fixedCards) {
                     bool f = false;
@@ -745,29 +819,34 @@ private:
             }
     }
 
-    double topSum(const XbbCtx& B, const std::vector<double>& val) const {
-        int G = challenge ? B.n : 32;
-        std::vector<double> gm(G, -1e300);
-        for (int i = 0; i < B.n; ++i) gm[B.grp[i]] = std::max(gm[B.grp[i]], val[i]);
-        std::sort(gm.begin(), gm.end(), std::greater<>());
-        double t = 0;
-        for (int i = 0; i < member; ++i) t += gm[i];
-        return t;
-    }
     void computeBaseStats(XbbCtx& B) const {
         int G = challenge ? B.n : 32;
-        B.topP = topSum(B, B.p);
-        B.topS = topSum(B, B.s);
+        if (freeFinaleLeader) B.leaderMax.resize(CHARACTER_ID_MAX + 1);
         XbbTop5 tp, ts;
         std::vector<double> gp(G, -1e300), gs(G, -1e300);
         double sm = 0;
         for (int i = 0; i < B.n; ++i) {
             tp.add(B.grp[i], B.p[i], gp), ts.add(B.grp[i], B.s[i], gs);
+            if (freeFinaleLeader) B.leaderMax[B.grp[i]] = std::max(B.leaderMax[B.grp[i]], B.s[i]);
             sm = std::max(sm, B.s[i]);
         }
-        tp.cum(B.rootSp), ts.cum(B.rootSs);
+        B.topP = tp.sum(member);
+        B.topS = ts.sum(member);
         for (int k = 0; k < 5; ++k) B.rootSsv[k] = k < ts.cnt ? ts.v[k] : 0.0;
         B.maxS = sm;
+    }
+
+    // 终章自由队长的粗界只算盒界，暂不迭代选权重。
+    double rootBox(const XbbCtx& c) const {
+        const auto& B = *c.base;
+        double m = B.leaderMax[*leaderChar];
+        auto skills = B.rootSsv;
+        if (member < 5) {
+            std::fill(skills.begin() + member, skills.end(), m);
+            std::sort(skills.begin(), skills.end(), std::greater<>());
+        }
+        double b = c.constB + c.topB + extraUB(c, XbbNode{}, member);
+        return model.value(honorBonus + B.topP, m, B.topS, skills.data(), b);
     }
 
     // 迭代线性化选权重，计算根上界
@@ -775,7 +854,7 @@ private:
         const XbbCtx& B = *c.base;
         int n = c.n;
         int G = challenge ? n : 32;
-        double Pc = B.topP + honorBonus, Sc = B.topS, Bc = topSum(B, c.b) + c.constB;
+        double Pc = B.topP + honorBonus, Sc = B.topS, Bc = c.topB + c.constB;
         double Mc = B.maxS;
         double wP = 0, wS = 0, wB = 0;
         if (model.hasCut()) {
@@ -815,26 +894,25 @@ private:
         c.wP = wP, c.wS = wS, c.wB = wB;
         // 根上界：整体按组去重的 top-member 和（此时还不需要排序）
         // 综合力/技能部分与队长无关，取基础上下文的缓存
-        XbbTop5 tb, tw, tw2;
-        std::vector<double> gb(G, -1e300), gw(G, -1e300), gw2(G, -1e300);
+        XbbTop5 tw, tw2;
+        std::vector<double> gw(G, -1e300), gw2(G, -1e300);
         bool lex = !model.hasCut();
         for (int i = 0; i < n; ++i) {
             int g = B.grp[i];
-            tb.add(g, c.b[i], gb);
             tw.add(g, wP * B.p[i] + wS * B.s[i] + wB * c.b[i], gw);
             if (lex) tw2.add(g, c.w2P * B.p[i] + c.w2S * B.s[i] + c.w2B * c.b[i], gw2);
         }
-        c.sp.assign(1, B.rootSp), c.ss.assign(1, B.rootSs), c.sb.assign(1, {}), c.sw.assign(1, {}), c.sw2.assign(1, {});
-        c.ssv.assign(1, B.rootSsv), c.smax.assign(1, B.maxS);
-        tb.cum(c.sb[0]), tw.cum(c.sw[0]), tw2.cum(c.sw2[0]);
         XbbNode root{};
         root.p = honorBonus;
         root.b = c.constB;
         root.w = wP * honorBonus + wB * c.constB;
-        if (fixedLeader)
+        if (freeFinaleLeader)
+            root.m = B.leaderMax[*leaderChar];
+        else if (fixedLeader)
             for (int i = 0; i < n; ++i)
                 if (B.cd[i]->characterId == *leaderChar) root.m = std::max(root.m, B.s[i]);
-        c.rootUB = nodeUB(c, root, 0, member);
+        c.rootUB = nodeUB(c, root, member, {B.topP, B.topS, c.topB, tw.sum(member), lex ? tw2.sum(member) : 0, B.rootSsv});
+        c.refined = true;
     }
 
     // 按 w 排序并建立后缀数组（只对真正搜索的上下文做）
@@ -860,7 +938,8 @@ private:
         c.w.resize(n);
         for (int i = 0; i < n; ++i) c.w[i] = w[idx[i]];
         c.sp.assign(n + 1, {}), c.ss.assign(n + 1, {}), c.sb.assign(n + 1, {}), c.sw.assign(n + 1, {}), c.sw2.assign(n + 1, {});
-        c.ssv.assign(n + 1, {}), c.smax.assign(n + 1, 0.0);
+        c.ssv.assign(n + 1, {});
+        if (!challenge && model.target == RecommendTarget::Bonus) c.bonusTop.resize(n);
         XbbTop5 tp, ts, tb, tw, tw2;
         std::vector<double> gp(G, -1e300), gs(G, -1e300), gb(G, -1e300), gw(G, -1e300), gw2(G, -1e300);
         tp.cum(c.sp[n]), ts.cum(c.ss[n]), tb.cum(c.sb[n]), tw.cum(c.sw[n]), tw2.cum(c.sw2[n]);
@@ -870,7 +949,7 @@ private:
             tw2.add(g, c.w2P * c.p[i] + c.w2S * c.s[i] + c.w2B * c.b[i], gw2);
             tp.cum(c.sp[i]), ts.cum(c.ss[i]), tb.cum(c.sb[i]), tw.cum(c.sw[i]), tw2.cum(c.sw2[i]);
             for (int k = 0; k < 5; ++k) c.ssv[i][k] = k < ts.cnt ? ts.v[k] : 0.0;
-            c.smax[i] = std::max(c.smax[i + 1], c.s[i]);
+            if (!c.bonusTop.empty()) c.bonusTop[i] = tb;
         }
         buildSpecial(c);
     }
@@ -941,18 +1020,16 @@ private:
         nd.cuMask |= 1u << getCardCharacterUnit(*c.cd[j]);
     }
 
-    // 在 nd 基础上从后缀 j 再选 r 张（互异组）的所有卡组的上界
-    double nodeUB(const XbbCtx& c, const XbbNode& nd, int j, int r) const {
-        if (c.sp[j][r] < -1e299) return -1e300;
+    double nodeUB(const XbbCtx& c, const XbbNode& nd, int r, const XbbRemainder& rem) const {
         double xb = extraUB(c, nd, r);
-        double Pub = nd.p + c.sp[j][r], Sub = nd.s + c.ss[j][r], Bub = nd.b + c.sb[j][r] + xb;
-        double M = (r > 0 && !fixedLeader) ? std::max(nd.m, c.smax[j]) : nd.m;
+        double Pub = nd.p + rem.p, Sub = nd.s + rem.s, Bub = nd.b + rem.b + xb;
+        double M = fixedLeader ? nd.m : std::max(nd.m, rem.skills[0]);
         if (model.lowerBoundScoreUp > 0 && 0.8 * M + 0.2 * Sub < model.lowerBoundScoreUp) return -1e300;
         double sk5[5];
         if (!model.multi) {
             int q = 0;
             for (int i = 0; i < nd.k; ++i) sk5[q++] = nd.sk[i];
-            for (int i = 0; i < r; ++i) sk5[q++] = c.ssv[j][i];
+            for (int i = 0; i < r; ++i) sk5[q++] = rem.skills[i];
             while (q < 5) sk5[q++] = M;
             std::sort(sk5, sk5 + 5, std::greater<>());
         }
@@ -962,14 +1039,28 @@ private:
             // Bonus / Power：value = 主键 + sc/SCORE_MAX。主键用盒界，sc 用第二个有效不等式 w2·x <= W2 下的分数割界
             if (model.target != RecommendTarget::Bonus && model.target != RecommendTarget::Power) return box;
             double ls2 = scoreModel.liveScore(Pub, M, Sub, sk5);
-            double W2 = c.w2P * nd.p + c.w2S * nd.s + c.w2B * nd.b + c.sw2[j][r] + c.w2B * xb;
+            double W2 = c.w2P * nd.p + c.w2S * nd.s + c.w2B * nd.b + rem.w2 + c.w2B * xb;
             double sc = scoreModel.cut(W2, c.w2P, c.w2S, c.w2B, Pub, M, Sub, Bub, ls2);
             double prim = model.target == RecommendTarget::Bonus ? Bub : std::min(Pub, model.pCap);
             return std::min(box, (prim + sc / SCORE_MAX) * (1 + 1e-12) + 1e-9);
         }
         double ls = model.target == RecommendTarget::Mysekai ? 0 : model.liveScore(Pub, M, Sub, sk5);
-        double cut = model.cut(nd.w + c.sw[j][r] + c.wB * xb, c.wP, c.wS, c.wB, Pub, M, Sub, Bub, ls);
+        double cut = model.cut(nd.w + rem.w + c.wB * xb, c.wP, c.wS, c.wB, Pub, M, Sub, Bub, ls);
         return std::min(box, cut);
+    }
+
+    bool pruneSuffix(const XbbCtx& c, const XbbNode& nd, int j, int r, uint64_t mask) const {
+        if (c.sp[j][r] < -1e299) return true;
+        XbbRemainder rem{c.sp[j][r], c.ss[j][r], c.sb[j][r], c.sw[j][r], c.sw2[j][r], c.ssv[j]};
+        if (mask && !c.bonusTop.empty()) {
+            rem.b = c.bonusTop[j].sumExcluding(mask, r);
+            if (rem.b < -1e299) return true;
+        }
+        double ub = nodeUB(c, nd, r, rem);
+        if (!pruned(ub)) return false;
+        if (rem.b == c.sb[j][r] || strictlyWorse(ub)) return true;
+        rem.b = c.sb[j][r];
+        return pruned(nodeUB(c, nd, r, rem));
     }
 
     // ---- 叶子：交给引擎精确评估
@@ -1076,45 +1167,115 @@ private:
             offer(cur);
             return;
         }
+        // WL3 多人综合力：第 K 名已经封顶时，最后一张卡只可能靠次键胜出。
+        // 按原顺序筛掉严格落后的单卡，临界同分仍走原有后缀剪枝和精算。
+        bool capped = r == 1 && model.multi && model.target == RecommendTarget::Power
+            && model.pCap == worldBloom3TotalPowerLimit && int(info.deckQueue.size()) >= K
+            && info.deckQueue.top().power.total == model.pCap;
         for (int j = start; j < c.n; ++j) {
             if (info.isTimeout()) {
                 stopped = true;
                 return;
             }
-            if (pruned(nodeUB(c, nd, j, r))) break;  // 上界对 j 单调：后面的都不可能入选
+            if (capped && nd.p + c.p[j] >= model.pCap) {
+                if ((mask >> c.grp[j]) & 1) continue;
+                XbbNode last = nd;
+                addCard(c, last, j);
+                double bonus = last.b + extraUB(c, last, 0);
+                if (strictlyWorse(model.value(model.pCap, last.m, last.s, nullptr, bonus))) continue;
+            }
+            if (pruneSuffix(c, nd, j, r, mask)) break;  // 后缀缩短时，可用角色的上界单调不增
             int g = c.grp[j];
             if (challenge ? used[g] : ((mask >> g) & 1)) continue;
             XbbNode ch = nd;
             addCard(c, ch, j);
-            if (r > 1 && pruned(nodeUB(c, ch, j + 1, r - 1))) continue;
+            uint64_t nextMask = challenge ? 0 : (mask | (1ULL << g));
+            if (r > 1 && pruneSuffix(c, ch, j + 1, r - 1, nextMask)) continue;
             cur.push_back(c.cd[j]);
             if (challenge) used[g] = 1;
-            dfs(c, ch, j + 1, challenge ? 0 : (mask | (1ULL << g)), used);
+            dfs(c, ch, j + 1, nextMask, used);
             if (challenge) used[g] = 0;
             cur.pop_back();
             if (stopped) return;
         }
     }
 
-    // 先放固定角色（它们的卡不按组合序），再做自由组合搜索
-    void dfsRequired(const XbbCtx& c, XbbNode& nd, size_t qi, uint64_t mask, std::vector<char>& used) {
-        if (qi == requiredChars.size()) {
-            if (member - nd.k > 0 && pruned(nodeUB(c, nd, 0, member - nd.k))) return;
+    // 为每个必选角色预计算选完它之后的上界。各指标分别取剩余必选角色的最大值，
+    // 加上未占位且非必选的角色里前 freeSlots 名，避免枚举必选角色的笛卡尔积。
+    void prepareRequired(const XbbCtx& c, std::vector<RequiredSlot>& slots, uint64_t occupied) const {
+        uint64_t reserved = occupied;
+        std::array<int, CHARACTER_ID_MAX + 1> slotIndex;
+        slotIndex.fill(-1);
+        for (int i = 0; i < int(slots.size()); ++i) {
+            slotIndex[slots[i].character] = i;
+            reserved |= 1ULL << slots[i].character;
+        }
+        for (int j = 0; j < c.n; ++j) {
+            int i = slotIndex[c.grp[j]];
+            if (i >= 0) slots[i].candidates.push_back(j);
+        }
+        if (slots.size() < 2) return;
+
+        int freeSlots = member - std::popcount(reserved);
+        auto accumulate = [&](auto value, double XbbRemainder::*field) {
+            std::array<double, CHARACTER_ID_MAX + 1> best;
+            best.fill(-1e300);
+            for (int j = 0; j < c.n; ++j)
+                best[c.grp[j]] = std::max(best[c.grp[j]], value(j));
+
+            std::array<double, CHARACTER_ID_MAX + 1> available;
+            int n = 0;
+            for (int g = 1; g <= CHARACTER_ID_MAX; ++g)
+                if (!((reserved >> g) & 1)) available[n++] = best[g];
+            std::partial_sort(available.begin(), available.begin() + freeSlots, available.begin() + n, std::greater<>());
+            double sum = 0;
+            std::array<double, 5> skills{};
+            for (int i = 0; i < freeSlots; ++i) {
+                sum += available[i];
+                skills[i] = available[i];
+            }
+            int count = freeSlots;
+            for (auto it = slots.rbegin(); it != slots.rend(); ++it) {
+                it->after.*field = sum;
+                sum += best[it->character];
+                if (field == &XbbRemainder::s) {
+                    it->after.skills = skills;
+                    skills[count++] = best[it->character];
+                    std::sort(skills.begin(), skills.end(), std::greater<>());
+                }
+            }
+        };
+        accumulate([&](int j) { return c.p[j]; }, &XbbRemainder::p);
+        accumulate([&](int j) { return c.s[j]; }, &XbbRemainder::s);
+        accumulate([&](int j) { return c.b[j]; }, &XbbRemainder::b);
+        if (model.hasCut())
+            accumulate([&](int j) { return c.w[j]; }, &XbbRemainder::w);
+        else if (model.target != RecommendTarget::Skill)
+            accumulate([&](int j) { return c.w2P * c.p[j] + c.w2S * c.s[j] + c.w2B * c.b[j]; }, &XbbRemainder::w2);
+    }
+
+    void dfsRequired(const XbbCtx& c, XbbNode& nd, const std::vector<RequiredSlot>& slots,
+                     size_t qi, uint64_t mask, std::vector<char>& used) {
+        if (qi == slots.size()) {
+            if (member > nd.k && pruneSuffix(c, nd, 0, member - nd.k, mask)) return;
             dfs(c, nd, 0, mask, used);
             return;
         }
-        int rc = requiredChars[qi];
-        if (!challenge && ((mask >> rc) & 1)) {  // 该角色已由固定卡占位（如终章队长恰为固定卡角色）
-            dfsRequired(c, nd, qi + 1, mask, used);
-            return;
-        }
-        for (int j = 0; j < c.n && !stopped; ++j) {
-            if (c.grp[j] != rc) continue;
+        const auto& slot = slots[qi];
+        for (int j : slot.candidates) {
+            // 全部角色固定时不会进入自由选卡循环，这里也必须检查预算。
+            if (info.isTimeout()) {
+                stopped = true;
+                return;
+            }
             XbbNode ch = nd;
             addCard(c, ch, j);
+            int r = member - ch.k;
+            if (slots.size() > 1 && r > 0 && strictlyWorse(nodeUB(c, ch, r, slot.after))) continue;
             cur.push_back(c.cd[j]);
-            dfsRequired(c, ch, qi + 1, mask | (1ULL << rc), used);
+            dfsRequired(c, ch, slots, qi + 1, mask | (1ULL << slot.character), used);
             cur.pop_back();
+            if (stopped) return;
         }
     }
 
@@ -1137,7 +1298,15 @@ private:
                         mask |= 1ULL << c.grp[j];
                 }
         }
-        dfsRequired(c, nd, 0, mask, used);
+        std::vector<RequiredSlot> slots;
+        // 挑战模式按卡牌序号分组，不能用来索引按角色的数组；入口已拒绝挑战模式的固定角色
+        if (!challenge)
+            for (int rc : requiredChars)
+                if (!((mask >> rc) & 1)) slots.push_back({rc, {}, {}});
+        // 自由队长可能已由固定卡覆盖，也可能占用额外一个名额。
+        if (nd.k + int(slots.size()) > member) return;
+        if (!slots.empty()) prepareRequired(c, slots, mask);
+        dfsRequired(c, nd, slots, 0, mask, used);
     }
 
     void searchContexts() {

@@ -944,11 +944,11 @@ def bloom_festival_master_data():
 
 def target_key(deck, target):
     if target == "power":
-        return (deck.total_power,)
+        return (deck.total_power, deck.score)
     if target == "skill":
         return (round(deck.multi_live_score_up, 9), deck.live_score)
     if target == "bonus":
-        return (round(deck.event_bonus_rate + deck.support_deck_bonus_rate, 9), deck.total_power)
+        return (round(deck.event_bonus_rate + deck.support_deck_bonus_rate, 9), deck.score)
     return (deck.score, deck.live_score)
 
 
@@ -1056,6 +1056,39 @@ class XbbWorldBloomTests(unittest.TestCase):
         options.update(extra)
         decks = self.engine.recommend(binding.DeckRecommendOptions.from_dict(options)).decks
         return sorted(target_key(deck, target) for deck in decks)
+
+    def test_power_limit_only_applies_to_third_turn(self):
+        for event_id in (163, 202):
+            with self.subTest(event_id=event_id):
+                extra = {"event_id": event_id, "world_bloom_character_id": 1, "limit": 8}
+                top = self.top("xbb", "power", extra)
+                self.assertEqual(top, self.top("dfs", "power", extra))
+                self.assertEqual(len(top), 8)
+                for power, _ in top:
+                    if event_id == 202:
+                        self.assertEqual(power, 336000)
+                    else:
+                        self.assertGreater(power, 336000)
+
+    def test_finale_leader_can_share_a_fixed_slot(self):
+        for target in ("score", "bonus", "power", "skill"):
+            with self.subTest(target=target):
+                extra = {"world_bloom_finale_turn": 3, "fixed_cards": [1], "fixed_characters": [1, 5, 9]}
+                self.assertEqual(self.top("xbb", target, extra), self.top("dfs", target, extra))
+
+    def test_finale_free_leader_with_every_slot_required(self):
+        # Five required characters fill the deck, so a leader outside them has no slot left.
+        # v0.6.0 still placed that leader as a sixth card and wrote past the node's arrays.
+        required = [1, 2, 5, 6, 9]
+        for target in ("score", "bonus", "power", "skill"):
+            with self.subTest(target=target):
+                extra = {"world_bloom_finale_turn": 3, "fixed_characters": required, "limit": 50}
+                free = self.top("xbb", target, extra)
+                forced = set()
+                for leader in required:
+                    forced.update(self.top("xbb", target, dict(extra, forced_leader_character_id=leader)))
+                self.assertTrue(free)
+                self.assertEqual(set(free), forced)
 
     def test_xbb_matches_dfs_on_world_link(self):
         events = {
