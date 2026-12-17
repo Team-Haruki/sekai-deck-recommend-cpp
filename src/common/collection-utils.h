@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <iterator>
 #include <stdexcept>
 #include <string>
@@ -270,7 +271,7 @@ public:
 // 用于masterdata中的字符串数字，替代会抛出无上下文异常、且接受"12abc"的std::stoi
 // double -> int 的饱和转换：越界取边界、NaN 取 0，避免异常数据（超大加成率、综合力等）触发浮点转整型的未定义行为
 inline int saturatingInt(double value) {
-    if (!(value == value)) return 0;
+    if (std::isnan(value)) return 0;
     if (value >= 2147483647.0) return 2147483647;
     if (value <= -2147483648.0) return -2147483647 - 1;
     return static_cast<int>(value);

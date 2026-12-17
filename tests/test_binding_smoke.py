@@ -1011,5 +1011,78 @@ class BloomFestivalAndXbbTests(unittest.TestCase):
                     self.assertEqual([target_key(deck, target) for deck in xbb], [target_key(deck, target) for deck in dfs])
 
 
+class XbbWorldBloomTests(unittest.TestCase):
+    """XBB must return the same top decks as exhaustive dfs on World Link chapters and finales."""
+
+    CARDS = [1, 2, 3, 4, 5, 6, 7, 8, 201, 202, 203]
+
+    def setUp(self):
+        self.engine = binding.SekaiDeckRecommend()
+        self.engine.update_masterdata_from_strings(wl3_rule_master_data(), "jp")
+        self.engine.update_musicmetas_from_string(
+            json.dumps(
+                [
+                    {
+                        "music_id": 1,
+                        "difficulty": "expert",
+                        "music_time": 100,
+                        "event_rate": 100,
+                        "base_score": 1,
+                        "base_score_auto": 1,
+                        "skill_score_solo": [0.1, 0.12, 0.08, 0.1, 0.11, 0.2],
+                        "skill_score_auto": [0.1] * 6,
+                        "skill_score_multi": [0.1] * 6,
+                        "fever_score": 0,
+                        "fever_end_time": 0,
+                        "tap_count": 100,
+                    }
+                ]
+            ),
+            "jp",
+        )
+
+    def top(self, algorithm, target, extra):
+        options = {
+            "region": "jp",
+            "user_data_str": wl3_test_user_data(self.CARDS),
+            "live_type": "multi",
+            "music_id": 1,
+            "music_diff": "expert",
+            "target": target,
+            "algorithm": algorithm,
+            "limit": 3,
+            "timeout_ms": 20000,
+        }
+        options.update(extra)
+        decks = self.engine.recommend(binding.DeckRecommendOptions.from_dict(options)).decks
+        return sorted(target_key(deck, target) for deck in decks)
+
+    def test_xbb_matches_dfs_on_world_link(self):
+        events = {
+            "chapter": {"event_id": 202, "world_bloom_character_id": 1},
+            "finale-forced": {"world_bloom_finale_turn": 3, "forcedLeaderCharacterId": 5},
+            "finale-free": {"world_bloom_finale_turn": 3},
+        }
+        variants = {
+            "default": {},
+            "solo": {"live_type": "solo"},
+            "max-order": {"live_type": "solo", "skill_order_choose_strategy": "max"},
+            "min-order": {"live_type": "solo", "skill_order_choose_strategy": "min"},
+            "specific-order": {
+                "live_type": "solo",
+                "skill_order_choose_strategy": "specific",
+                "specific_skill_order": [4, 3, 2, 1, 0],
+            },
+            "keep-state": {"keep_after_training_state": True},
+            "member3": {"member": 3},
+        }
+        for event_name, event in events.items():
+            for target in ("score", "power", "bonus", "skill"):
+                for variant_name, variant in variants.items():
+                    extra = {**event, **variant}
+                    with self.subTest(event=event_name, target=target, variant=variant_name):
+                        self.assertEqual(self.top("xbb", target, extra), self.top("dfs", target, extra))
+
+
 if __name__ == "__main__":
     unittest.main()
