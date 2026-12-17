@@ -114,54 +114,53 @@ class EngineRobustnessBase(unittest.TestCase):
 
 
 class CardEnumRangeTests(EngineRobustnessBase):
-    """Issues 3/9: character ids, units and attrs index fixed-size arrays in the hot path."""
+    """Issues 3/9: character ids, units and attrs index fixed-size arrays in the hot path.
 
-    def test_out_of_range_character_id_is_rejected(self):
+    Unsupported cards (for example from a game update adding a character, unit or
+    attribute) are left out of the card pool instead of failing the request."""
+
+    def assert_skipped(self, engine, cards, skipped_card, **extra):
+        for algorithm in ("dfs", "ga", "sa", "xbb"):
+            with self.subTest(card=skipped_card, algorithm=algorithm):
+                decks = engine.recommend(self.options(cards, algorithm=algorithm, limit=5, **extra)).decks
+                self.assertTrue(decks)
+                self.assertNotIn(skipped_card, {card.card_id for deck in decks for card in deck.cards})
+
+    def test_out_of_range_character_id_is_skipped(self):
         for character_id in (27, 40, 64):
-            for algorithm in ("dfs", "ga", "sa", "xbb"):
-                with self.subTest(character_id=character_id, algorithm=algorithm):
-                    data = pinned_marathon_master_data()
-                    add_character(data, character_id, "idol")
-                    add_cards(data, [wl3_test_card(900, character_id)])
-                    engine = self.make_engine(data)
-                    cards = self.base_cards()
-                    cards[900] = character_id
-                    with self.assertRaisesRegex(Exception, f"Card 900 has unsupported characterId {character_id}"):
-                        engine.recommend(self.options(cards, algorithm=algorithm))
+            data = pinned_marathon_master_data()
+            add_character(data, character_id, "idol")
+            add_cards(data, [wl3_test_card(900, character_id)])
+            cards = self.base_cards()
+            cards[900] = character_id
+            self.assert_skipped(self.make_engine(data), cards, 900)
 
-    def test_unknown_character_unit_is_rejected(self):
+    def test_unknown_character_unit_is_skipped(self):
         data = pinned_marathon_master_data()
         characters = json.loads(data["gameCharacters"])
         for character in characters:
             if character["id"] == 1:
                 character["unit"] = "robustness_unknown_unit"
         data["gameCharacters"] = json.dumps(characters)
-        engine = self.make_engine(data)
-        with self.assertRaisesRegex(Exception, "Card 1 has unsupported unit 'robustness_unknown_unit'"):
-            engine.recommend(self.options(self.base_cards()))
+        self.assert_skipped(self.make_engine(data), self.base_cards(), 1, member=4)
 
-    def test_unknown_support_unit_is_rejected(self):
+    def test_unknown_support_unit_is_skipped(self):
         data = pinned_marathon_master_data()
         add_cards(data, [wl3_test_card(901, 21, "robustness_unknown_support_unit")])
-        engine = self.make_engine(data)
         cards = self.base_cards()
         cards[901] = 21
-        with self.assertRaisesRegex(Exception, "Card 901 has unsupported unit 'robustness_unknown_support_unit'"):
-            engine.recommend(self.options(cards))
+        self.assert_skipped(self.make_engine(data), cards, 901)
 
-    def test_unknown_attr_is_rejected(self):
-        # 多个未知属性串让枚举值超过属性计数表的大小，第一个也必须被拒绝
+    def test_unknown_attr_is_skipped(self):
+        # 多个未知属性串让枚举值超过属性计数表的大小，第一个也必须被跳过
         for index in range(4):
-            with self.subTest(index=index):
-                data = pinned_marathon_master_data()
-                card = wl3_test_card(902, 2)
-                card["attr"] = f"robustness_attr_{index}"
-                add_cards(data, [card])
-                engine = self.make_engine(data)
-                cards = self.base_cards()
-                cards[902] = 2
-                with self.assertRaisesRegex(Exception, f"Card 902 has unsupported attr 'robustness_attr_{index}'"):
-                    engine.recommend(self.options(cards))
+            data = pinned_marathon_master_data()
+            card = wl3_test_card(902, 2)
+            card["attr"] = f"robustness_attr_{index}"
+            add_cards(data, [card])
+            cards = self.base_cards()
+            cards[902] = 2
+            self.assert_skipped(self.make_engine(data), cards, 902)
 
 
 class SingleCardDeckTests(EngineRobustnessBase):
@@ -191,10 +190,14 @@ class SingleCardDeckTests(EngineRobustnessBase):
 class LiveInputTests(EngineRobustnessBase):
     """Issue 10 and related live-score bounds."""
 
-    def test_short_music_meta_skill_scores_are_rejected(self):
-        engine = binding.SekaiDeckRecommend()
-        with self.assertRaisesRegex(Exception, "Invalid music meta for music_id=7"):
-            engine.update_musicmetas_from_string(music_metas(length=5, music_id=7), "jp")
+    def test_short_music_meta_skill_scores_are_skipped(self):
+        # 只跳过不完整的那一条，其他歌曲照常可用
+        engine = self.make_engine(pinned_marathon_master_data())
+        metas = json.loads(music_metas(length=5, music_id=7)) + json.loads(music_metas(length=6, music_id=1))
+        engine.update_musicmetas_from_string(json.dumps(metas), "jp")
+        self.assertTrue(engine.recommend(self.options(self.base_cards())).decks)
+        with self.assertRaisesRegex(Exception, "[Mm]usic meta"):
+            engine.recommend(self.options(self.base_cards(), music_id=7))
 
     def test_empty_deck_live_score_is_rejected(self):
         engine = self.make_engine(pinned_marathon_master_data())

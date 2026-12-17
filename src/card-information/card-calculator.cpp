@@ -4,6 +4,8 @@
 #include "common/parallel-utils.h"
 
 #include <algorithm>
+#include <atomic>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 
@@ -17,26 +19,30 @@ std::string enumNameOrValue(EnumMap map, int value) {
     }
 }
 
-void validateCardEnumRanges(const Card& card, const std::vector<int>& units) {
-    if (card.characterId < 1 || card.characterId > CHARACTER_ID_MAX) {
-        throw std::runtime_error("Card " + std::to_string(card.id) + " has unsupported characterId "
-            + std::to_string(card.characterId) + " (expected 1-" + std::to_string(CHARACTER_ID_MAX) + ")");
-    }
+// 组卡热路径按角色ID/组合/属性直接下标定长数组，越界值必须拦下。
+// 返回不支持的原因；空串表示支持。游戏新增角色/组合/属性时只跳过这些卡，不让整个请求失败
+std::string unsupportedCardReason(const Card& card, const std::vector<int>& units) {
+    if (card.characterId < 1 || card.characterId > CHARACTER_ID_MAX)
+        return "characterId " + std::to_string(card.characterId) + " (expected 1-" + std::to_string(CHARACTER_ID_MAX) + ")";
     // 只接受已知的组合/属性：未知字符串的枚举值取决于映射顺序，可能超出定长数组
     const auto& knownUnits = Enums::Unit::specificUnits;
     for (int unit : units) {
         if (unit < 0 || unit >= UNIT_MAX
-         || std::find(knownUnits.begin(), knownUnits.end(), unit) == knownUnits.end()) {
-            throw std::runtime_error("Card " + std::to_string(card.id) + " has unsupported unit "
-                + enumNameOrValue(EnumMap::unit, unit));
-        }
+         || std::find(knownUnits.begin(), knownUnits.end(), unit) == knownUnits.end())
+            return "unit " + enumNameOrValue(EnumMap::unit, unit);
     }
     const auto& knownAttrs = Enums::Attr::specificAttrs;
     if (card.attr < 0 || card.attr >= ATTR_ENUM_MAX
-     || std::find(knownAttrs.begin(), knownAttrs.end(), card.attr) == knownAttrs.end()) {
-        throw std::runtime_error("Card " + std::to_string(card.id) + " has unsupported attr "
-            + enumNameOrValue(EnumMap::attr, card.attr));
-    }
+     || std::find(knownAttrs.begin(), knownAttrs.end(), card.attr) == knownAttrs.end())
+        return "attr " + enumNameOrValue(EnumMap::attr, card.attr);
+    return {};
+}
+
+void warnUnsupportedCardOnce(const Card& card, const std::string& reason) {
+    static std::atomic<bool> warned{false};
+    if (!warned.exchange(true))
+        std::cerr << "[sekai-deck-recommend-cpp] warning: skipping card " << card.id << " with unsupported "
+                  << reason << " (further unsupported cards are skipped silently)" << std::endl;
 }
 
 }  // namespace
@@ -79,8 +85,10 @@ std::optional<CardDetail> CardCalculator::getCardDetail(
 
     auto userCard0 = this->cardService.applyCardConfig(userCard, card, cfg);
     auto units = this->cardService.getCardUnits(card);
-    // 组卡热路径按角色ID/组合/属性直接下标定长数组，越界值必须在这里拦下
-    validateCardEnumRanges(card, units);
+    if (auto reason = unsupportedCardReason(card, units); !reason.empty()) {
+        warnUnsupportedCardOnce(card, reason);
+        return std::nullopt;
+    }
     auto skill = this->skillCalculator.getCardSkill(userCard0, card, scoreUpLimit);
     std::vector<DeckCardPowerDetail> multiUnitPower{};
     auto power = this->powerCalculator.getCardPower(

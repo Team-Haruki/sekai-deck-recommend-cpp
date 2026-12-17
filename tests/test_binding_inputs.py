@@ -120,9 +120,9 @@ class BindingInputTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "music metas"):
             self.engine.update_musicmetas(os.path.join(self.tmp.name, "missing.json"), "jp")
         self.assert_still_works()
-        short_meta = dict(MUSIC_META, skill_score_solo=[0.1] * 5)
-        with self.assertRaises(Exception):
-            self.engine.update_musicmetas_from_string(json.dumps([short_meta]), "jp")
+        # 不完整的条目只被跳过，不算更新失败
+        short_meta = dict(MUSIC_META, music_id=999, skill_score_solo=[0.1] * 5)
+        self.engine.update_musicmetas_from_string(json.dumps([short_meta, MUSIC_META]), "jp")
         self.assert_still_works()
 
     # --- issue 7 (binding side) and other numeric options --------------------

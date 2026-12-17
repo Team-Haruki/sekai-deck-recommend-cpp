@@ -155,8 +155,9 @@ else()
 
     if (SEKAI_ENABLE_COVERAGE)
         if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-            target_compile_options(sekai_deck_recommend PRIVATE --coverage -O0 -g)
-            target_link_options(sekai_deck_recommend PRIVATE --coverage)
+            # 原子计数器：多线程测试下普通gcov计数器会竞争出负数，导致gcovr解析失败
+            target_compile_options(sekai_deck_recommend PRIVATE --coverage -fprofile-update=atomic -O0 -g)
+            target_link_options(sekai_deck_recommend PRIVATE --coverage -fprofile-update=atomic)
         else()
             message(FATAL_ERROR "SEKAI_ENABLE_COVERAGE requires GCC or Clang")
         endif()
