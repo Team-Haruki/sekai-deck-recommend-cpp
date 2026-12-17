@@ -839,7 +839,7 @@ private:
     // 终章自由队长的粗界只算盒界，暂不迭代选权重。
     double rootBox(const XbbCtx& c) const {
         const auto& B = *c.base;
-        double m = B.leaderMax[*leaderChar];
+        double m = B.leaderMax[leaderChar.value_or(0)];
         auto skills = B.rootSsv;
         if (member < 5) {
             std::fill(skills.begin() + member, skills.end(), m);
@@ -907,7 +907,7 @@ private:
         root.b = c.constB;
         root.w = wP * honorBonus + wB * c.constB;
         if (freeFinaleLeader)
-            root.m = B.leaderMax[*leaderChar];
+            root.m = B.leaderMax[leaderChar.value_or(0)];
         else if (fixedLeader)
             for (int i = 0; i < n; ++i)
                 if (B.cd[i]->characterId == *leaderChar) root.m = std::max(root.m, B.s[i]);
