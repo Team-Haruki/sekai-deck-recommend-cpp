@@ -103,6 +103,9 @@ def scenarios():
         'dfsga-challenge':         dict(live_type='challenge', challenge_live_character_id=1, algorithm='dfs_ga', target='score'),
         'sa-marathon-multi':       dict(live_type='multi', event_id=marathon, algorithm='sa', target='score'),
         'xbb-marathon-multi':      dict(live_type='multi', event_id=marathon, algorithm='xbb', target='score'),
+        'xbb-marathon-bonus':      dict(live_type='solo', event_id=marathon, algorithm='xbb', target='bonus'),
+        'xbb-marathon-fixed3':     dict(live_type='multi', event_id=marathon, algorithm='xbb', target='score', fixed_characters=[1, 2, 3]),
+        'xbb-marathon-fixed5':     dict(live_type='multi', event_id=marathon, algorithm='xbb', target='score', fixed_characters=[1, 2, 3, 4, 5]),
         'xbb-marathon-solo-skill': dict(live_type='solo', event_id=marathon, algorithm='xbb', target='skill'),
         'xbb-marathon-member3':    dict(live_type='multi', event_id=marathon, algorithm='xbb', target='score', member=3),
         'xbb-marathon-mysekai':    dict(live_type='mysekai', event_id=marathon, algorithm='xbb', target='score'),
@@ -126,6 +129,7 @@ def scenarios():
             member=2,
         )
         s['xbb-finale-free-leader'] = dict(live_type='multi', event_id=finale_event, algorithm='xbb', target='score')
+        s['xbb-finale-power'] = dict(live_type='multi', event_id=finale_event, algorithm='xbb', target='power')
         s['xbb-finale-forced-leader'] = dict(live_type='multi', event_id=finale_event, algorithm='xbb', target='score', forcedLeaderCharacterId=17)
     return s
 

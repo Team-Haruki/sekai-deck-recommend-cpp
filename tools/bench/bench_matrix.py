@@ -15,7 +15,7 @@ import time
 import common
 
 LIVE_TYPES = ['multi', 'solo', 'auto', 'challenge', 'challenge_auto', 'mysekai']
-ALGORITHMS = ['ga', 'dfs_ga', 'rl', 'sa', 'dfs']
+ALGORITHMS = ['ga', 'dfs_ga', 'rl', 'sa', 'dfs', 'xbb']
 DEFAULT_REPS = {'sa': 6, 'dfs': 4}
 
 
