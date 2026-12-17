@@ -151,8 +151,12 @@ static DeckDetail& buildOptimisticDeck(
     optimisticDeck.eventBonus = std::nullopt;
     optimisticDeck.supportDeckBonus = std::nullopt;
     optimisticDeck.cards.clear();
-    optimisticDeck.cards.reserve(member);
-    for (int i = 0; i < member; ++i) {
+    optimisticDeck.cards.reserve(5);
+    // 与DeckCalculator::forEachDeckDetail一致：不足5人时实际卡组用队长卡补满5个位置后计算分数，
+    // 乐观卡组同样用最大技能（skills[0]）补位，才是实际分数的上界；
+    // 不补位时多人live的技能位会超过6个，越界读取歌曲技能分数表
+    for (int slot = 0; slot < 5; ++slot) {
+        int i = slot < member ? slot : 0;
         optimisticDeck.cards.push_back(DeckCardDetail{
             .cardId = 0,
             .level = 0,

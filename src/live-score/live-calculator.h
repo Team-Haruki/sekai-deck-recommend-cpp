@@ -18,7 +18,8 @@ union Score {
     };
     struct {
         int mysekaiEventPoint;
-        int mysekaiInternalPoint;
+        // 未分段的内部点数×2（内部点数总是0.5的整数倍，×2后可用int精确保存）
+        int mysekaiInternalPointX2;
     };
 };
 using ScoreFunction = std::function<Score(const MusicMeta&, const DeckDetail&)>;

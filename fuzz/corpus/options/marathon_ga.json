@@ -1,0 +1,1 @@
+{"region":"jp","music_id":1,"music_diff":"expert","limit":3,"timeout_ms":50,"live_type":"multi","event_id":300,"algorithm":"ga","ga_options":{"seed":1,"max_iter":5,"pop_size":20,"parent_size":4,"elite_size":1}}

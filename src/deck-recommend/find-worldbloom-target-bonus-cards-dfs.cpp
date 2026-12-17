@@ -254,11 +254,14 @@ void BaseDeckRecommend::findWorldBloomTargetBonusCardsDFS(
                 std::vector<const CardDetail *> deckCards(
                     resultCards.begin(), resultCards.begin() + config.member
                 );
-                // 计算卡组详情
-                auto deckRes = getBestPermutation(
+                // 计算卡组详情；不满足其他约束（如实效下限、终章指定队长）时没有结果，跳过
+                auto bestDeck = getBestPermutation(
                     deckCalculator, deckCards, emptySupportCards, scoreFunc,
                     0, eventType, eventId, liveType, config
-                ).bestDeck.value();
+                ).bestDeck;
+                if (!bestDeck.has_value())
+                    continue;
+                auto& deckRes = bestDeck.value();
                 // 需要验证加成正确
                 if(std::abs(deckRes.eventBonus.value_or(0) * 2 - bonus) < 1e-6)
                     dfsInfo.update(deckRes, 1e9);

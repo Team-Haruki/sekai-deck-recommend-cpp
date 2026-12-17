@@ -88,3 +88,88 @@ python tools/bench/bench_matrix.py all                                     # 新
   语义是"剪枝枚举 ∪ 预热发现"。换用其他 warm start（如贪心+1-swap）会
   改变尾名内容（实测 member2 第 3 名 492→490），top-1 不受影响；如需替换
   须作为行为变更单独评审。
+
+## 加固、消毒器与 fuzz
+
+### 发行构建加固
+
+原生构建默认开启 `SEKAI_HARDENING`（wasm 不受影响），CMake 按编译器探测后只加支持的项：
+`-fstack-protector-strong`、`-ftrivial-auto-var-init=zero`（MSVC/clang-cl 本身默认 `/GS`）。
+实测（Apple clang，xbb-land/time.py dfs/ga/rl/xbb 四场景各 15 次 × 3 轮交错）两者开销都在
+噪声内（±2%）。标准库断言 `SEKAI_HARDENING_STDLIB`（libc++ `_LIBCPP_HARDENING_MODE_FAST` /
+libstdc++ `_GLIBCXX_ASSERTIONS` / MSVC STL `_MSVC_STL_HARDENING`）实测热路径慢约 4-10%
+（xbb +7~11%、dfs WL +3~9%），因此**默认关闭**，需要时 `-DSEKAI_HARDENING_STDLIB=ON`；
+消毒器/fuzz 构建总是打开（libc++ 用 extensive 模式）。wheel 经 scikit-build-core 以 Release
+走同一份 CMake 默认值；configure 日志里的 `sekai hardening:` 行列出实际生效的参数。
+改加固参数时按上文延迟矩阵方法成对对比（`-DSEKAI_HARDENING=OFF` 另建一份）。
+
+### ASan+UBSan / TSan
+
+```bash
+cmake -S . -B build/sec-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DSEKAI_SANITIZE=address,undefined -DSEKAI_BUILD_DRIVERS=ON
+cmake --build build/sec-asan
+ln -sfn $PWD/data build/sec-asan/data
+# Python 未插桩，必须预加载消毒器运行时（macOS DYLD_INSERT_LIBRARIES / Linux LD_PRELOAD），
+# 脚本自动从构建所用编译器取运行时；不预加载时报 "interceptors not working" 且什么也没测。
+# macOS：Homebrew framework 的 bin/python3.x 启动器会丢掉 DYLD_* 变量，要直接用
+# .../Python.framework/Versions/3.x/Resources/Python.app/Contents/MacOS/Python
+PYAPP=/opt/homebrew/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python
+tools/sanitize/run_python.sh build/sec-asan $PYAPP -m unittest discover -s tests -p 'test_*.py'
+tools/sanitize/run_python.sh build/sec-asan $PYAPP tools/bench/regress.py run /tmp/asan.json
+# C++ 驱动：经 JSON 绑定（原生编译的 wasm 绑定）跑代表性场景；不给 fixture 参数时用 fuzz/data 合成数据
+build/sec-asan/tools/sanitize/engine_stress --masterdata haruki-sekai-master/master \
+  --musicmetas ../music_metas.json --userdata collections.suite.json --threads 2
+
+# TSan：-DSEKAI_SANITIZE=thread 另建 build/sec-tsan，然后
+build/sec-tsan/tools/sanitize/engine_stress --threads 4 --phases pool,shared
+tools/sanitize/run_python.sh build/sec-tsan $PYAPP tools/sanitize/py_concurrency.py [--fixtures]
+```
+
+UBSan 在构建里保持可恢复，运行时以 `halt_on_error=1` 当崩溃处理；尚未修复的已知 UB 登记在
+`tools/sanitize/ubsan.supp`（脚本和 CI 默认加载），**修复时同一改动里删掉对应条目**，复现已知
+问题时不要带这个文件。
+
+`engine_stress` 的 `pool` 阶段模拟 deck-service EnginePool（每线程一个引擎，用户数据
+带首次出现的枚举字符串），`shared` 阶段模拟自由线程 Python / `recommend_batch` /
+缓存 userdata（一个引擎一份 userdata 多线程共享，并开引擎内线程）。
+
+### libFuzzer
+
+需要带 libFuzzer 的 clang：macOS 的 Apple clang 没有，用 Homebrew llvm
+（`brew install llvm`，路径 `$(brew --prefix llvm)/bin/clang++`，或已装的
+`$(brew --prefix llvm@22)`）。
+
+```bash
+LLVM=$(brew --prefix llvm)
+cmake -S . -B build/sec-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_C_COMPILER=$LLVM/bin/clang -DCMAKE_CXX_COMPILER=$LLVM/bin/clang++ -DSEKAI_FUZZ=ON
+cmake --build build/sec-fuzz --target fuzz_userdata fuzz_masterdata fuzz_options fuzz_musicmetas
+tools/sanitize/run_fuzzers.sh build/sec-fuzz 300            # 每个 harness 300 秒
+build/sec-fuzz/fuzz/fuzz_options <崩溃输入>                   # 复现
+```
+
+- 四个 harness：`fuzz_userdata`（userdata JSON）、`fuzz_masterdata`（首字节选文件、
+  其余为该文件内容）、`fuzz_options`（options JSON → 绑定校验 → 推荐，`_entry` 字段
+  选 music / exact_live / area_items / wl_support / batch 入口）、`fuzz_musicmetas`。
+  解析成功后都会跑一次小卡池推荐，让数据流进计算器。
+- 种子与基础数据全部是 `fuzz/make_seeds.py` 生成的**合成数据**（`fuzz/data`、
+  `fuzz/corpus`），改结构后重跑该脚本。**绝不能**把真实 masterdata / music metas /
+  用户 suite 放进 `fuzz/`；运行中增长的语料在 `<build>/fuzz-corpus/`，不要提交。
+- harness 把 options 的迭代/墙钟类参数封顶（`clampWorkKnobs`）以保证每次执行在毫秒级，
+  并跳过 `user_data_file_path`（不让输入挑文件读）。`SEKAI_FUZZ_VERBOSE=1` 打印被吞掉
+  的可读错误，用于检查种子是否真的走到了推荐。
+- `fuzz/shim/` 是 emscripten 头的原生替身，使 `src/sekai_deck_recommend_wasm.cpp`
+  能原生编译进 harness 和驱动；wasm 绑定新增 include 时同步加到
+  `fuzz/common/native_binding.h` 的预包含列表。
+
+### clang-tidy
+
+```bash
+cmake -S . -B build/tidy -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
+CLANG_TIDY=$(brew --prefix llvm)/bin/clang-tidy tools/sanitize/clang_tidy.sh build/tidy
+```
+
+检查集见 `.clang-tidy`（bugprone、cert-err、analyzer core 等，不含风格类）。CI 中不阻塞，
+按检查项与 `tools/sanitize/clang_tidy_baseline.txt`（Linux/libstdc++ 下的计数）比较，
+修掉存量后用 `--update-baseline` 下调基线。

@@ -7,6 +7,8 @@ class DeckRecommendUserData:
     Methods:
         load_from_file(path: str) -> None: Load user data from a local file
         load_from_bytes(data: Union[str, bytes]) -> None: Load user data from string or bytes
+    User data is limited to 256 MiB. A failed load keeps the previously loaded data.
+    Passing a never-loaded instance as options.user_data raises ValueError.
     """
     
     def __init__(self) -> None:
@@ -126,8 +128,8 @@ class DeckRecommendGaOptions:
         debug (bool): Whether to print debug information, default is False
         max_iter (int): Maximum iterations, default is 1000000
         max_no_improve_iter (int): Maximum iterations without improvement, default is 5
-        pop_size (int): Population size, default is 10000
-        parent_size (int): Parent size, default is 1000
+        pop_size (int): Population size in [1, 1000000], default is 10000
+        parent_size (int): Parent size in [1, pop_size], default is 1000
         elite_size (int): Elite size, default is 0
         crossover_rate (float): Crossover rate, default is 1.0
         base_mutation_rate (float): Base mutation rate, default is 0.1
@@ -156,7 +158,7 @@ class DeckRecommendOptions:
     Deck recommend options
     Attributes:
         target (str): Target of the recommendation in ["score", "power", "skill", "bonus"], default is "score"
-        algorithm (str): one of ["dfs", "ga", "dfs_ga", "rl", "sa"].
+        algorithm (str): one of ["dfs", "ga", "dfs_ga", "rl", "sa", "xbb"].
             Default is "ga" ("dfs" for challenge live types).
             - "dfs": exact branch-and-bound search. For score target on marathon/banner
               events and challenge live it typically completes the full card pool within
@@ -166,6 +168,10 @@ class DeckRecommendOptions:
               high-throughput services.
             - "dfs_ga": adaptive hybrid — exact DFS result when it completes in budget,
               GA refinement otherwise (world bloom / mysekai).
+            - "xbb": exact branch-and-bound over attribute/unit contexts with an exact
+              leaf evaluation. Returns the exact top-`limit` decks (ties at the last
+              place may be broken differently) unless timeout_ms is hit, usually in a
+              few milliseconds. Not available for a bonus target with bonus_list.
             - "ga": genetic algorithm baseline. "sa": legacy simulated annealing.
         region (str): Region in ["jp", "en", "tw", "kr", "cn"]
         user_data (DeckRecommendUserData): User suite data for deck recommendation
@@ -183,7 +189,7 @@ class DeckRecommendOptions:
         world_bloom_finale_turn (int): Simulated World Bloom finale turn, only available when event_id is None, In [2, 3]
         world_bloom_character_id (int): World bloom character ID, only required when event is world bloom
         challenge_live_character_id (int): Challenge live character ID, only required when live is challenge live
-        limit (int): Limit of returned decks, default is 10. No guarantee to return this number of decks if not enough cards
+        limit (int): Limit of returned decks in [1, 10000], default is 10. No guarantee to return this number of decks if not enough cards
         member (int): Number of members in the deck, default is 5
         timeout_ms (int): Timeout in milliseconds, default is None
         rarity_1_config (DeckRecommendCardConfig): Card config for rarity 1
@@ -198,7 +204,7 @@ class DeckRecommendOptions:
         fixed_cards (List[int]): List of card IDs that always included in the deck, default is None
         fixed_characters (List[int]): List of character IDs that always included in the deck (first is always leader unless forcedLeaderCharacterId is set for final chapter), cannot be used in challenge live, default is None
         forcedLeaderCharacterId (int): Optional final chapter only leader character ID. Ignored for non-final-chapter events.
-        target_bonus_list (List[int]): Optional list of exact target event bonuses when target is "bonus". If omitted, target "bonus" maximizes event bonus.
+        target_bonus_list (List[int]): Optional list of exact target event bonuses (each in [0, 100000]) when target is "bonus". If omitted, target "bonus" maximizes event bonus.
         custom_bonus_character_ids (List[int]): Optional custom mixed bonus character IDs.
         custom_bonus_attr (str): Optional custom mixed bonus attr in ["mysterious", "cute", "cool", "pure", "happy"].
         custom_bonus_character_support_units (Dict[int, str]): Optional support unit constraint for virtual singer IDs in custom mixed bonus simulation.
@@ -434,7 +440,10 @@ class SekaiDeckRecommend:
 
     def update_masterdata(self, base_dir: str, region: str) -> None:
         """
-        Update master data of the specific region from a local directory
+        Update master data of the specific region from a local directory.
+        All update_* methods are all-or-nothing: on failure the region keeps its
+        previous data. Each master data file/string is limited to 512 MiB and
+        music metas to 256 MiB.
         Args:
             base_dir (str): Base directory of master data
             region (str): Region in ["jp", "en", "tw", "kr", "cn"]
@@ -521,7 +530,9 @@ class SekaiDeckRecommend:
         Calculate live score and event point for every loaded music meta using an already calculated deck.
         Args:
             options (DeckRecommendOptions): Options with region, live_type, and optional event_id/event_type plus skill order settings.
-            deck (RecommendDeck): Deck returned by recommend().
+            deck (RecommendDeck): Deck returned by recommend(). Must have 1-5 cards,
+                total_power in [0, 10000000], skill_score_up in [0, 1000],
+                skill_life_recovery in [0, 10000] and finite bonus rates.
         """
         ...
 
@@ -538,6 +549,8 @@ class SekaiDeckRecommend:
         """
         Calculate note-level exact live score from a parsed music score JSON.
         Master data for ingameNotes and ingameCombos must be loaded for the region.
+        power must be in [1, 10000000], skills must be finite, and each music
+        score JSON is limited to 64 MiB.
         """
         ...
 

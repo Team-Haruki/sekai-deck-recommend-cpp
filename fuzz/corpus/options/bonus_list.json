@@ -1,0 +1,1 @@
+{"region":"jp","music_id":1,"music_diff":"expert","limit":3,"timeout_ms":50,"live_type":"multi","event_id":300,"target":"bonus","target_bonus_list":[50,100,150],"algorithm":"dfs"}

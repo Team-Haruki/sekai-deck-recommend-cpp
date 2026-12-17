@@ -1,5 +1,6 @@
 #include "data-provider.h"
 
+#include <algorithm>
 #include <cctype>
 
 void DataProvider::init()
@@ -10,6 +11,13 @@ void DataProvider::init()
     inited = true;
     if (userData->finalChapterHonorInited) return;
     userData->finalChapterHonorInited = true;
+
+    userData->sortedUserHonorIds.clear();
+    userData->sortedUserHonorIds.reserve(userData->userHonors.size());
+    for (const auto& userHonor : userData->userHonors) {
+        userData->sortedUserHonorIds.push_back(userHonor.honorId);
+    }
+    std::sort(userData->sortedUserHonorIds.begin(), userData->sortedUserHonorIds.end());
 
     std::map<std::string, std::set<int>> unitCharacters = {
         { "lightsound", {1, 2, 3, 4} },
@@ -47,7 +55,10 @@ void DataProvider::init()
                     }
                     if (chapter_end_idx == chapter_start_idx)
                         continue;
-                    int chapter = std::stoi(honor.assetbundleName.substr(chapter_start_idx, chapter_end_idx - chapter_start_idx));
+                    auto chapterValue = parseDecimalInt(std::string_view(honor.assetbundleName).substr(chapter_start_idx, chapter_end_idx - chapter_start_idx));
+                    if (!chapterValue)
+                        continue;   // 位数过多溢出int，不可能是有效章节
+                    int chapter = *chapterValue;
                     auto& characters = unit_it->second;
                     for (auto& item : masterData->worldBlooms) {
                         // Generated fake WL events use synthetic chapter ordering, so only real WL2

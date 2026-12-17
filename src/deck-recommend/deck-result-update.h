@@ -5,6 +5,7 @@
 #include "live-score/live-calculator.h"
 
 #include <bitset>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <queue>
@@ -41,7 +42,7 @@ struct RecommendDeck : DeckDetail {
     static double calcTargetValue(const DeckDetail &deckDetail, RecommendTarget target, Score s) {
         if (target == RecommendTarget::Mysekai) {
             // 烤森目标值
-            return s.mysekaiInternalPoint;
+            return s.mysekaiInternalPointX2 / 2.0;
         }
         // 根据不同优化目标计算目标值
         if (target == RecommendTarget::Power) {
@@ -84,7 +85,8 @@ struct RecommendDeck : DeckDetail {
 struct RecommendCalcInfo {
     long long start_ts = 0;
     long long timeout = std::numeric_limits<long long>::max();
-    int timeout_check_count = 0;
+    // 无符号回绕无UB；2^32是256的倍数，回绕后检查节奏不变
+    std::uint32_t timeout_check_count = 0;
     bool is_timeout = false;
     std::priority_queue<RecommendDeck, std::vector<RecommendDeck>, std::greater<>> deckQueue = {};
     std::unordered_set<uint64_t> deckQueueHashSet = {};

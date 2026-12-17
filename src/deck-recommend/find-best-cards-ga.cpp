@@ -32,6 +32,7 @@ struct Individual {
     }
 
     uint64_t calcDeckHash() {
+        if (cardNum == 0) return 0;
         auto a = deck;
         std::sort(a.begin() + 1, a.begin() + cardNum, [](const CardDetail* a, const CardDetail* b) {
             return a->cardId < b->cardId;
@@ -131,11 +132,31 @@ int randomSelectIndexByWeight(Rng& rng, const std::vector<double>& weights) {
         throw std::invalid_argument("no cards to select");
     double rand = std::uniform_real_distribution<double>(0.0, 1.0)(rng);
     auto it = std::lower_bound(weights.begin(), weights.end(), rand);
+    if (it == weights.end()) [[unlikely]] {
+        // 前缀和末项因舍入略小于1或全为0（全部被排除）时lower_bound会落到end，不能当下标用
+        if (!(weights.back() > 0))
+            throw std::invalid_argument("no selectable cards (all weights are zero)");
+        // 取最后一个权重为正的位置（末尾被排除的卡前缀和不增，lower_bound定位到其第一个）
+        it = std::lower_bound(weights.begin(), weights.end(), weights.back());
+    }
     int index = std::distance(weights.begin(), it);
     return index;
 }
 
+// 前缀和权重中权重为正（可被选中）的位置数
+static int countSelectableByWeight(const std::vector<double>& weights) {
+    int count = 0;
+    double prev = 0.0;
+    for (double w : weights) {
+        if (w > prev) ++count;
+        prev = w;
+    }
+    return count;
+}
+
 // 根据权重随机选择n个不重复的index
+// 前置条件：n <= countSelectableByWeight(weights)（只有权重为正的位置会被抽中，否则循环永远凑不齐）；
+// 调用方在入口处一次性检查，避免每个个体都扫描一遍权重
 std::vector<int> randomSelectIndexByWeight(Rng& rng, const std::vector<double>& weights, int n) {
     if (n > (int)weights.size()) 
         throw std::invalid_argument("no enough cards to select");
@@ -168,6 +189,16 @@ void BaseDeckRecommend::findBestCardsGA(
     const std::vector<CardDetail>& fixedCards,
     const std::vector<std::vector<const CardDetail*>>* seedDecks
 ) {
+    // 参数检查（绑定层也会校验；引擎直接调用时在这里给出可读错误，而不是uniform_int_distribution(0,-1)的UB）
+    if (cfg.gaPopSize < 1)
+        throw std::invalid_argument("gaPopSize must be at least 1, got " + std::to_string(cfg.gaPopSize));
+    if (cfg.gaParentSize < 1 || cfg.gaParentSize > cfg.gaPopSize)
+        throw std::invalid_argument("gaParentSize must be between 1 and gaPopSize (" + std::to_string(cfg.gaPopSize)
+            + "), got " + std::to_string(cfg.gaParentSize));
+    if (cfg.gaEliteSize < 0 || cfg.gaEliteSize > cfg.gaPopSize)
+        throw std::invalid_argument("gaEliteSize must be between 0 and gaPopSize (" + std::to_string(cfg.gaPopSize)
+            + "), got " + std::to_string(cfg.gaEliteSize));
+
     int fixedSize = fixedCards.size();
     bool isWorldBloomFinale = eventId.has_value() && this->dataProvider.masterData->isWorldBloomFinale(eventId.value());
     auto remainingFixedCharacters = resolveRemainingFixedCharacters(
@@ -180,16 +211,12 @@ void BaseDeckRecommend::findBestCardsGA(
         remainingFixedCharacters.end()
     );
 
-    // 参数检查
-    if (cfg.gaParentSize < 0 || cfg.gaParentSize > cfg.gaPopSize) 
-        throw std::invalid_argument("gaParentSize must be between 0 and gaPopSize");
-    if (cfg.gaEliteSize < 0 || cfg.gaEliteSize > cfg.gaPopSize) 
-        throw std::invalid_argument("gaEliteSize must be between 0 and gaPopSize");
-
     // 防止挑战Live卡的数量小于允许上场的数量导致无法组队
     if (isChallengeLive) {
         member = std::min(member, int(cardDetails.size()));
     }
+    if (member <= 0 || member > 5 || fixedSize > member)
+        return;
 
     // 批量评估个体并更新答案。生成阶段消耗RNG而评估不消耗，因此“先生成一批、
     // 再批量评估”与逐个评估的结果逐位一致；getBestPermutation之间互不依赖，
@@ -261,7 +288,7 @@ void BaseDeckRecommend::findBestCardsGA(
     };
 
     // 计算用于随机选择的卡牌权重，fixedCards不参与选择
-    constexpr int MAX_CID = 27;
+    constexpr int MAX_CID = CHARACTER_ID_MAX + 1;
     std::unordered_set<int> fixedCardIds{};
     for (const auto& card : fixedCards) {
         fixedCardIds.insert(card.cardId);
@@ -272,6 +299,9 @@ void BaseDeckRecommend::findBestCardsGA(
     for (const auto& card : cardDetails)
         allCards.push_back(&card);
     auto allCardWeights = calcRandomSelectWeights(allCards, cfg.target, fixedCards);
+    // 挑战live从全部卡中不重复抽member-fixed张：可选卡不足时与活动live角色不足一样直接不能组
+    if (isChallengeLive && member - fixedSize > countSelectableByWeight(allCardWeights))
+        return;
 
     // 根据卡的角色map参与组队的卡牌
     std::vector<const CardDetail*> charaCardDetails[MAX_CID] = {};

@@ -3,6 +3,44 @@
 
 #include "common/parallel-utils.h"
 
+#include <algorithm>
+#include <stdexcept>
+#include <string>
+
+namespace {
+
+std::string enumNameOrValue(EnumMap map, int value) {
+    try {
+        return "'" + mappedEnumToString(map, value) + "'";
+    } catch (const std::exception&) {
+        return std::to_string(value);
+    }
+}
+
+void validateCardEnumRanges(const Card& card, const std::vector<int>& units) {
+    if (card.characterId < 1 || card.characterId > CHARACTER_ID_MAX) {
+        throw std::runtime_error("Card " + std::to_string(card.id) + " has unsupported characterId "
+            + std::to_string(card.characterId) + " (expected 1-" + std::to_string(CHARACTER_ID_MAX) + ")");
+    }
+    // 只接受已知的组合/属性：未知字符串的枚举值取决于映射顺序，可能超出定长数组
+    const auto& knownUnits = Enums::Unit::specificUnits;
+    for (int unit : units) {
+        if (unit < 0 || unit >= UNIT_MAX
+         || std::find(knownUnits.begin(), knownUnits.end(), unit) == knownUnits.end()) {
+            throw std::runtime_error("Card " + std::to_string(card.id) + " has unsupported unit "
+                + enumNameOrValue(EnumMap::unit, unit));
+        }
+    }
+    const auto& knownAttrs = Enums::Attr::specificAttrs;
+    if (card.attr < 0 || card.attr >= ATTR_ENUM_MAX
+     || std::find(knownAttrs.begin(), knownAttrs.end(), card.attr) == knownAttrs.end()) {
+        throw std::runtime_error("Card " + std::to_string(card.id) + " has unsupported attr "
+            + enumNameOrValue(EnumMap::attr, card.attr));
+    }
+}
+
+}  // namespace
+
 std::optional<CardDetail> CardCalculator::getCardDetail(
     const UserCard& userCard,
     const std::vector<AreaItemLevel>& userAreaItemLevels,
@@ -41,6 +79,8 @@ std::optional<CardDetail> CardCalculator::getCardDetail(
 
     auto userCard0 = this->cardService.applyCardConfig(userCard, card, cfg);
     auto units = this->cardService.getCardUnits(card);
+    // 组卡热路径按角色ID/组合/属性直接下标定长数组，越界值必须在这里拦下
+    validateCardEnumRanges(card, units);
     auto skill = this->skillCalculator.getCardSkill(userCard0, card, scoreUpLimit);
     std::vector<DeckCardPowerDetail> multiUnitPower{};
     auto power = this->powerCalculator.getCardPower(
@@ -207,4 +247,57 @@ SupportDeckCard CardCalculator::getSupportDeckCard(
         .afterTraining = card.specialTrainingStatus == Enums::SpecialTrainingStatus::done,
         .defaultImage = card.defaultImage,
     };
+}
+
+std::array<SupportDeckCard, 27> CardCalculator::getSupportDeckCardForAllCharacters(
+    const UserCard &card,
+    int eventId,
+    bool masterMax,
+    bool skillMax,
+    bool requireSpecialUnitMatch
+)
+{
+    int masterRank = card.masterRank;
+    int skillLevel = card.skillLevel;
+    if (masterMax || skillMax) {
+        const Card* cardData = this->dataProvider.masterData->findCardById(card.cardId);
+        if (cardData == nullptr) {
+            throw ElementNoFoundError("Support Deck Card not found for cardId=" + std::to_string(card.cardId));
+        }
+        auto& cardRarities = dataProvider.masterData->cardRarities;
+        const auto& cardRarity = findOrThrow(cardRarities, [&](const CardRarity& it) {
+            return it.cardRarityType == cardData->cardRarityType;
+        }, [&]() {
+            return "Card rarity not found for cardRarityType=" + std::to_string(cardData->cardRarityType);
+        });
+        if (masterMax) {
+            masterRank = 5;
+        }
+        if (skillMax) {
+            skillLevel = cardRarity.maxSkillLevel;
+        }
+    }
+
+    UserCard supportCard{};
+    supportCard.cardId = card.cardId;
+    supportCard.masterRank = masterRank;
+    supportCard.skillLevel = skillLevel;
+    auto bonuses = this->bloomEventCalculator.getCardSupportDeckBonusForAllCharacters(
+        supportCard,
+        eventId,
+        requireSpecialUnitMatch
+    );
+    std::array<SupportDeckCard, 27> result{};
+    for (int characterId = 1; characterId <= 26; ++characterId) {
+        result[characterId] = SupportDeckCard{
+            .cardId = card.cardId,
+            .bonus = bonuses[characterId].value_or(0.0),
+            .skillLevel = skillLevel,
+            .masterRank = masterRank,
+            .level = card.level,
+            .afterTraining = card.specialTrainingStatus == Enums::SpecialTrainingStatus::done,
+            .defaultImage = card.defaultImage,
+        };
+    }
+    return result;
 }

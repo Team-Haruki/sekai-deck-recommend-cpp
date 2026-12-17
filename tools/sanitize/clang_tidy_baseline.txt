@@ -1,0 +1,8 @@
+# check count  (tools/sanitize/clang_tidy.sh <build> --update-baseline; Linux/libstdc++ CI numbers)
+bugprone-optional-value-conversion 11
+bugprone-unchecked-optional-access 11
+cert-err33-c 2
+cert-err34-c 1
+cert-err58-cpp 73
+clang-analyzer-deadcode.DeadStores 1
+concurrency-mt-unsafe 4

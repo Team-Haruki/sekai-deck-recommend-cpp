@@ -882,7 +882,7 @@ class PinnedCharacterTests(unittest.TestCase):
     def test_pinned_non_bonus_character_keeps_its_cards(self):
         # Character 2 (card 6) has no event bonus and is filtered out by the
         # priority tables; dfs_ga used to fail with "no cards to select".
-        for algorithm in ("dfs_ga", "dfs", "ga"):
+        for algorithm in ("dfs_ga", "dfs", "ga", "xbb"):
             with self.subTest(algorithm=algorithm):
                 deck = self.recommend(algorithm, [1, 2], 1)
                 characters = [WL3_TEST_CARD_CHARACTERS[card.card_id] for card in deck.cards]
@@ -891,10 +891,197 @@ class PinnedCharacterTests(unittest.TestCase):
 
     def test_pinned_character_without_cards_is_rejected(self):
         # Character 3 has no owned card at all.
-        for algorithm in ("dfs_ga", "dfs"):
+        for algorithm in ("dfs_ga", "dfs", "xbb"):
             with self.subTest(algorithm=algorithm):
                 with self.assertRaisesRegex(ValueError, "Fixed character 3 has no usable card"):
                     self.recommend(algorithm, [1, 3], 1)
+
+
+def bloom_festival_master_data():
+    """Marathon fixture where card 1 is an untrained Bloom Festival card (absorb skill only)."""
+    data = pinned_marathon_master_data()
+    cards = json.loads(data["cards"])
+    for card in cards:
+        if card["id"] == 1:
+            card["skillId"] = 2
+            card["specialTrainingSkillId"] = 3
+    skills = json.loads(data["skills"])
+    skills.append(
+        {
+            "id": 2,
+            "skillEffects": [
+                {
+                    "id": 2,
+                    "skillEffectType": "score_up",
+                    "skillEffectDetails": [{"id": 2, "level": 1, "activateEffectValue": 80}],
+                },
+                {
+                    "id": 3,
+                    "skillEffectType": "other_member_score_up_reference_rate",
+                    "skillEffectDetails": [
+                        {"id": 3, "level": 1, "activateEffectValue": 50, "activateEffectValue2": 70}
+                    ],
+                },
+            ],
+        }
+    )
+    skills.append(
+        {
+            "id": 3,
+            "skillEffects": [
+                {
+                    "id": 4,
+                    "skillEffectType": "score_up",
+                    "skillEffectDetails": [{"id": 4, "level": 1, "activateEffectValue": 120}],
+                }
+            ],
+        }
+    )
+    data["cards"] = json.dumps(cards)
+    data["skills"] = json.dumps(skills)
+    return data
+
+
+def target_key(deck, target):
+    if target == "power":
+        return (deck.total_power,)
+    if target == "skill":
+        return (round(deck.multi_live_score_up, 9), deck.live_score)
+    if target == "bonus":
+        return (round(deck.event_bonus_rate + deck.support_deck_bonus_rate, 9), deck.total_power)
+    return (deck.score, deck.live_score)
+
+
+class BloomFestivalAndXbbTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = binding.SekaiDeckRecommend()
+        self.engine.update_masterdata_from_strings(bloom_festival_master_data(), "jp")
+        self.engine.update_musicmetas_from_string(
+            json.dumps(
+                [
+                    {
+                        "music_id": 1,
+                        "difficulty": "expert",
+                        "music_time": 100,
+                        "event_rate": 100,
+                        "base_score": 1,
+                        "base_score_auto": 1,
+                        "skill_score_solo": [0.1] * 6,
+                        "skill_score_auto": [0.1] * 6,
+                        "skill_score_multi": [0.1] * 6,
+                        "fever_score": 0,
+                        "fever_end_time": 0,
+                        "tap_count": 100,
+                    }
+                ]
+            ),
+            "jp",
+        )
+
+    def recommend(self, algorithm, **extra):
+        options = {
+            "region": "jp",
+            "user_data_str": wl3_test_user_data([1, 2, 3, 4, 5, 6, 7, 8]),
+            "live_type": "multi",
+            "music_id": 1,
+            "music_diff": "expert",
+            "event_id": PINNED_EVENT_ID,
+            "target": "score",
+            "algorithm": algorithm,
+            "limit": 3,
+            "timeout_ms": 2000,
+        }
+        options.update(extra)
+        return self.engine.recommend(binding.DeckRecommendOptions.from_dict(options)).decks
+
+    def test_untrained_bloom_festival_card_absorbs(self):
+        # Card 1 only has its absorb skill: 80% + min(floor(200 * 50%), 70) = 150%.
+        for algorithm in ("dfs", "xbb"):
+            with self.subTest(algorithm=algorithm):
+                deck = self.recommend(algorithm, fixed_cards=[1], limit=1)[0]
+                card = next(card for card in deck.cards if card.card_id == 1)
+                self.assertEqual(card.skill_score_up, 150)
+
+    def test_xbb_matches_exhaustive_dfs(self):
+        for target in ("score", "skill", "power", "bonus"):
+            for live_type in ("multi", "solo"):
+                with self.subTest(target=target, live_type=live_type):
+                    dfs = self.recommend("dfs", target=target, live_type=live_type)
+                    xbb = self.recommend("xbb", target=target, live_type=live_type)
+                    self.assertEqual([target_key(deck, target) for deck in xbb], [target_key(deck, target) for deck in dfs])
+
+
+class XbbWorldBloomTests(unittest.TestCase):
+    """XBB must return the same top decks as exhaustive dfs on World Link chapters and finales."""
+
+    CARDS = [1, 2, 3, 4, 5, 6, 7, 8, 201, 202, 203]
+
+    def setUp(self):
+        self.engine = binding.SekaiDeckRecommend()
+        self.engine.update_masterdata_from_strings(wl3_rule_master_data(), "jp")
+        self.engine.update_musicmetas_from_string(
+            json.dumps(
+                [
+                    {
+                        "music_id": 1,
+                        "difficulty": "expert",
+                        "music_time": 100,
+                        "event_rate": 100,
+                        "base_score": 1,
+                        "base_score_auto": 1,
+                        "skill_score_solo": [0.1, 0.12, 0.08, 0.1, 0.11, 0.2],
+                        "skill_score_auto": [0.1] * 6,
+                        "skill_score_multi": [0.1] * 6,
+                        "fever_score": 0,
+                        "fever_end_time": 0,
+                        "tap_count": 100,
+                    }
+                ]
+            ),
+            "jp",
+        )
+
+    def top(self, algorithm, target, extra):
+        options = {
+            "region": "jp",
+            "user_data_str": wl3_test_user_data(self.CARDS),
+            "live_type": "multi",
+            "music_id": 1,
+            "music_diff": "expert",
+            "target": target,
+            "algorithm": algorithm,
+            "limit": 3,
+            "timeout_ms": 20000,
+        }
+        options.update(extra)
+        decks = self.engine.recommend(binding.DeckRecommendOptions.from_dict(options)).decks
+        return sorted(target_key(deck, target) for deck in decks)
+
+    def test_xbb_matches_dfs_on_world_link(self):
+        events = {
+            "chapter": {"event_id": 202, "world_bloom_character_id": 1},
+            "finale-forced": {"world_bloom_finale_turn": 3, "forcedLeaderCharacterId": 5},
+            "finale-free": {"world_bloom_finale_turn": 3},
+        }
+        variants = {
+            "default": {},
+            "solo": {"live_type": "solo"},
+            "max-order": {"live_type": "solo", "skill_order_choose_strategy": "max"},
+            "min-order": {"live_type": "solo", "skill_order_choose_strategy": "min"},
+            "specific-order": {
+                "live_type": "solo",
+                "skill_order_choose_strategy": "specific",
+                "specific_skill_order": [4, 3, 2, 1, 0],
+            },
+            "keep-state": {"keep_after_training_state": True},
+            "member3": {"member": 3},
+        }
+        for event_name, event in events.items():
+            for target in ("score", "power", "bonus", "skill"):
+                for variant_name, variant in variants.items():
+                    extra = {**event, **variant}
+                    with self.subTest(event=event_name, target=target, variant=variant_name):
+                        self.assertEqual(self.top("xbb", target, extra), self.top("dfs", target, extra))
 
 
 if __name__ == "__main__":

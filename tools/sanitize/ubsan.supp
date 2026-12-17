@@ -1,0 +1,5 @@
+# UBSan suppressions for KNOWN, still-open findings (UBSAN_OPTIONS=suppressions=<this file>).
+# Every entry must name the finding it covers; delete the entry in the same change that
+# fixes it so CI starts guarding the fixed path. Format: <check>:<file or function>.
+#
+# (none open)

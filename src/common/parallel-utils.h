@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <exception>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -37,6 +38,10 @@ inline bool& insideParallelRegion() {
 // 现场起线程的固定成本会让小请求开线程反而变慢）。
 // 生命周期：首次使用时惰性创建，进程退出时线程随进程结束（对象刻意不析构，
 // 规避静态析构顺序问题）；fork后子进程中指针复位、按需重建。
+// fork前的旧池对象在子进程里刻意泄漏（每次fork至多一个）：其互斥量可能停在
+// 父进程某线程持锁的状态、条件变量的等待者也不存在，析构或复用都是UB。
+// 异常语义与串行循环一致：出错后不再领取新下标，重抛下标最小的那个异常
+//（比它小的下标都已被领取并会执行完，因此与串行先遇到的异常相同）。
 class EngineThreadPool {
 public:
     // 任务体的类型擦除（模板trampoline，不经过std::function避免分配）
@@ -63,6 +68,7 @@ public:
             jobHelperBudget.store(helperTarget, std::memory_order_relaxed);
             jobActiveHelpers.store(0, std::memory_order_relaxed);
             jobError = nullptr;
+            jobErrorIndex = count;
             jobGeneration++;
         }
         jobAvailable.notify_all();
@@ -94,8 +100,13 @@ private:
         int cap = hardware > 1 ? int(hardware) - 1 : 0;
         target = std::min(target, cap);
         while (spawnedWorkers < target) {
+            try {
+                std::thread([this] { workerLoop(); }).detach();
+            } catch (const std::system_error&) {
+                // 线程资源耗尽时以已有worker继续（调用线程本身总会参与，不会卡死）
+                break;
+            }
             spawnedWorkers++;
-            std::thread([this] { workerLoop(); }).detach();
         }
     }
 
@@ -109,9 +120,12 @@ private:
                 jobFn(jobContext, index);
             } catch (...) {
                 std::lock_guard<std::mutex> lock(jobMutex);
-                if (!jobError) {
+                if (!jobError || index < jobErrorIndex) {
                     jobError = std::current_exception();
+                    jobErrorIndex = index;
                 }
+                // 与串行一致：出错后不再执行后续下标（只增不减，等待谓词仍成立）
+                jobNextIndex.store(jobCount, std::memory_order_relaxed);
             }
         }
     }
@@ -155,6 +169,7 @@ private:
     std::atomic<int> jobHelperBudget{0};
     std::atomic<int> jobActiveHelpers{0};
     std::exception_ptr jobError = nullptr;
+    std::size_t jobErrorIndex = 0;   // jobError对应的任务下标（取最小）
     uint64_t jobGeneration = 0;
     int spawnedWorkers = 0;
 };

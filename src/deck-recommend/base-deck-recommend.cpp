@@ -27,6 +27,10 @@
 
 uint64_t BaseDeckRecommend::calcDeckHash(const std::vector<const CardDetail*>& deck) {
     int card_num = (int)deck.size();
+    // 空卡组的哈希为0（与下面循环的结果一致），但不能对[1,0)排序
+    if (card_num == 0) return 0;
+    if (card_num > 5) [[unlikely]]
+        throw std::invalid_argument("calcDeckHash: deck has " + std::to_string(card_num) + " cards (max 5)");
     std::array<int, 5> v{};
     for (int i = 0; i < card_num; ++i)
         v[i] = deck[i]->cardId;
@@ -121,6 +125,8 @@ BestPermutationResult BaseDeckRecommend::getBestPermutation(
     int liveType,
     const DeckRecommendConfig& config
 ) const {
+    // 空卡组组不出任何结果（卡组计算要求1-5张）
+    if (deckCards.empty()) return {};
     auto orderedDeckCards = deckCards;
     bool isWorldBloomFinale = eventId.has_value() && this->dataProvider.masterData->isWorldBloomFinale(eventId.value());
     int specialCharacterId = 0;
@@ -242,18 +248,24 @@ std::vector<RecommendDeck> BaseDeckRecommend::recommendHighScoreDeck(
     int liveType,
     const EventConfig &eventConfig)
 {
+    // 绑定层/deck-service桥各自校验选项；引擎入口再兜底一次，避免越界写定长数组
+    if (config.member < 1 || config.member > 5)
+        throw std::invalid_argument("Invalid member count: " + std::to_string(config.member) + " (expected 1-5)");
+    if (config.limit < 1)
+        throw std::invalid_argument("Invalid limit: " + std::to_string(config.limit) + " (expected >= 1)");
+
     this->dataProvider.init();
 
     std::set<int> configuredFixedCharacterSet{};
     for (const auto& characterId : config.fixedCharacters) {
-        if (characterId < 1 || characterId > 26)
+        if (characterId < 1 || characterId > CHARACTER_ID_MAX)
             throw std::runtime_error("Invalid fixed character ID: " + std::to_string(characterId));
         configuredFixedCharacterSet.insert(characterId);
     }
     if (configuredFixedCharacterSet.size() != config.fixedCharacters.size())
         throw std::runtime_error("Fixed characters have duplicate characters");
     if (config.forcedLeaderCharacterId.has_value()
-        && (config.forcedLeaderCharacterId.value() < 1 || config.forcedLeaderCharacterId.value() > 26))
+        && (config.forcedLeaderCharacterId.value() < 1 || config.forcedLeaderCharacterId.value() > CHARACTER_ID_MAX))
         throw std::runtime_error("Invalid forced leader character ID: " + std::to_string(config.forcedLeaderCharacterId.value()));
 
     auto requiredCharacters = resolveRequiredCharacters(
@@ -290,21 +302,26 @@ std::vector<RecommendDeck> BaseDeckRecommend::recommendHighScoreDeck(
     bool requireSupportSpecialUnitMatch = !config.filterOtherUnit;
     if (eventConfig.isWorldBloomFinale) {
         // Finale scores a support deck for every possible leader character.
-        // 26个角色桶相互独立（计算器无状态），可并行构建后串行装入map
+        // 每张卡一次算出26个角色的支援加成（卡牌/稀有度/专精/技能等级只查一次），
+        // 按userCards顺序装桶后各桶独立排序，结果与逐角色构建一致
         std::array<std::vector<SupportDeckCard>, 27> finaleBuckets{};
+        for (int i = 1; i <= 26; i++) {
+            finaleBuckets[i].reserve(userCards.size());
+        }
+        for (const auto& card : userCards) {
+            auto perCharacter = this->cardCalculator.getSupportDeckCardForAllCharacters(
+                card,
+                eventConfig.eventId,
+                config.supportMasterMax,
+                config.supportSkillMax,
+                requireSupportSpecialUnitMatch
+            );
+            for (int i = 1; i <= 26; i++) {
+                finaleBuckets[i].push_back(perCharacter[i]);
+            }
+        }
         parallelFor(26, [&](std::size_t index) {
-            int characterId = int(index) + 1;
-            auto& sc = finaleBuckets[characterId];
-            sc.reserve(userCards.size());
-            for (const auto& card : userCards)
-                sc.push_back(this->cardCalculator.getSupportDeckCard(
-                    card,
-                    eventConfig.eventId,
-                    characterId,
-                    config.supportMasterMax,
-                    config.supportSkillMax,
-                    requireSupportSpecialUnitMatch
-                ));
+            auto& sc = finaleBuckets[index + 1];
             std::sort(sc.begin(), sc.end(), [](const SupportDeckCard& a, const SupportDeckCard& b) { return a.bonus > b.bonus; });
         }, 1);
         for (int i = 1; i <= 26; i++) {
@@ -1039,6 +1056,14 @@ std::vector<RecommendDeck> BaseDeckRecommend::recommendHighScoreDeck(
             throw std::runtime_error("Bonus target requires event");
         if (config.algorithm != RecommendAlgorithm::DFS) 
             throw std::runtime_error("Bonus target only supports DFS algorithm");
+        // 指定加成搜索只按加成组卡，不考虑固定卡牌/角色，组出的卡组会被getBestPermutation判为无效
+        if (!config.fixedCards.empty() || !config.fixedCharacters.empty())
+            throw std::invalid_argument("Bonus target with a bonus list does not support fixed cards or fixed characters");
+        // 搜索内部按加成*2计算，过大的值会整数溢出
+        for (int bonus : config.bonusList) {
+            if (bonus < -1000000 || bonus > 1000000)
+                throw std::invalid_argument("Invalid target bonus value: " + std::to_string(bonus));
+        }
 
         // WL和普通活动采用不同代码
         if (eventConfig.eventType != Enums::EventType::world_bloom) {
@@ -1146,6 +1171,15 @@ std::vector<RecommendDeck> BaseDeckRecommend::recommendHighScoreDeck(
 
     if (config.algorithm == RecommendAlgorithm::DFS_GA) {
         return runDfsGaHybrid(config);
+    }
+
+    if (config.algorithm == RecommendAlgorithm::XBB) {
+        auto calcInfo = makeCalcInfo(config.timeout_ms);
+        findBestCardsXBB(
+            liveType, config, cards, supportCards, sf, calcInfo,
+            honorBonus, eventConfig, musicMeta, fixedCards
+        );
+        return ensureResults(collectResults(calcInfo));
     }
 
     if (config.algorithm == RecommendAlgorithm::RL) {

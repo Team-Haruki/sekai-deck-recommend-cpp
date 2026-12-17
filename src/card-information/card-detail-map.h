@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <map>
 #include <vector>
@@ -16,6 +17,11 @@
 constexpr int UNIT_MAX = 12;
 constexpr int UNIT_MEMBER_MAX = 6;
 constexpr int ATTR_MEMBER_MAX = 2;
+// 引擎各处按值直接下标的数组上限（组卡前在CardCalculator::getCardDetail统一校验）
+// 角色ID只能是1..CHARACTER_ID_MAX（按角色的数组大小为CHARACTER_ID_MAX+1，角色位掩码为32位）
+constexpr int CHARACTER_ID_MAX = 26;
+// 属性枚举值上限（卡组计算中属性计数表的大小）
+constexpr int ATTR_ENUM_MAX = 10;
 
 /**
  * 用于记录在不同的同组合、同属性加成的情况下的综合力或加分技能
@@ -53,6 +59,7 @@ public:
      * @param value 实际值
      */
     inline void set(int unit, int unitMember, int attrMember, int cmpValue, const T& value) {
+        checkKey(unit, unitMember, attrMember);
         this->min = std::min(this->min, cmpValue);
         this->max = std::max(this->max, cmpValue);
         int key = getKey(unit, unitMember, attrMember);
@@ -74,6 +81,10 @@ public:
     inline T get(int unit, int unitMember, int attrMember) const {
         // 所有情况下，属性实际只有混不混的区别
         attrMember = (attrMember == 5 ? 5 : 1);
+        // 后续派生的键（diff/ref/any、人数5或1）都在范围内，只需检查入参
+        if (static_cast<unsigned>(unit) >= static_cast<unsigned>(UNIT_MAX)
+         || static_cast<unsigned>(unitMember) >= static_cast<unsigned>(UNIT_MEMBER_MAX)) [[unlikely]]
+            throwKeyOutOfRange(unit, unitMember, attrMember);
         const T* best = nullptr;
 
         // (vsbf花前) 不同组数只能是0-2
@@ -111,8 +122,19 @@ public:
      * @param attrMember 属性人数
      * @private
      */
+    [[noreturn]] static void throwKeyOutOfRange(int unit, int unitMember, int attrMember) {
+        throw std::out_of_range("CardDetailMap key out of range: unit=" + std::to_string(unit)
+            + " unitMember=" + std::to_string(unitMember) + " attrMember=" + std::to_string(attrMember));
+    }
+
+    static void checkKey(int unit, int unitMember, int attrMember) {
+        if (unit < 0 || unit >= UNIT_MAX || unitMember < 0 || unitMember >= UNIT_MEMBER_MAX
+         || (attrMember != 1 && attrMember != 5))
+            throwKeyOutOfRange(unit, unitMember, attrMember);
+    }
+
     inline int getKey(int unit, int unitMember, int attrMember) const {
-        assert(unit >= 0 && unit < 12);
+        assert(unit >= 0 && unit < UNIT_MAX);
         assert(unitMember >= 0 && unitMember <= 5);
         assert(attrMember == 1 || attrMember == 5);
         return (unit * UNIT_MEMBER_MAX + unitMember) * ATTR_MEMBER_MAX + (attrMember == 5 ? 1 : 0);

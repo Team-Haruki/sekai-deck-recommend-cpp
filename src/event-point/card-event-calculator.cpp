@@ -123,16 +123,24 @@ CardEventBonusInfo CardEventCalculator::getCardEventBonus(
     if (this->dataProvider.masterData->isWorldBloomFinale(eventId)) {
         double leaderHonorBonus = 0.0;
         bool hasEventHonorBonusMaster = false;
-        std::unordered_set<int> userHonorIds{};
-        for (const auto& userHonor : this->dataProvider.userData->userHonors) {
-            userHonorIds.insert(userHonor.honorId);
-        }
+        // 逐卡只查本角色的少数几条称号加成；用户称号ID在DataProvider::init中预先排序，
+        // 未初始化（数量对不上）时退回线性查找
+        const auto& userData = *this->dataProvider.userData;
+        const auto& sortedHonorIds = userData.sortedUserHonorIds;
+        bool useSorted = sortedHonorIds.size() == userData.userHonors.size();
+        auto userHasHonor = [&](int honorId) {
+            if (useSorted) {
+                return std::binary_search(sortedHonorIds.begin(), sortedHonorIds.end(), honorId);
+            }
+            return std::any_of(userData.userHonors.begin(), userData.userHonors.end(),
+                [&](const UserHonor& userHonor) { return userHonor.honorId == honorId; });
+        };
         for (const auto& it : this->dataProvider.masterData->eventHonorBonuses) {
             if (it.eventId != eventId || it.leaderGameCharacterId != card.characterId) {
                 continue;
             }
             hasEventHonorBonusMaster = true;
-            if (userHonorIds.count(it.honorId)) {
+            if (userHasHonor(it.honorId)) {
                 leaderHonorBonus += it.bonusRate;
             }
         }

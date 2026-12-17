@@ -43,13 +43,17 @@ EM_JS(void, throwJsError, (const char* message), {
 #include <emscripten/val.h>
 
 #include <algorithm>
+#include <climits>
+#include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <type_traits>
 #include <tuple>
 #include <unordered_map>
@@ -72,7 +76,7 @@ const std::set<std::string> VALID_TARGETS = {
 
 const std::string DEFAULT_ALGORITHM = "ga";
 const std::set<std::string> VALID_ALGORITHMS = {
-    "sa", "dfs", "ga", "dfs_ga", "rl",
+    "sa", "dfs", "ga", "dfs_ga", "rl", "xbb",
 };
 
 const std::set<std::string> VALID_MUSIC_DIFFS = {
@@ -119,6 +123,58 @@ const std::set<std::string> VALID_SKILL_ORDER_CHOOSE_STRATEGIES = {
     "average", "max", "min", "specific",
 };
 
+// 输入规模与数值上限（与Python绑定保持一致）。本地基准：用户数据套件约16 MiB、
+// 引擎读取的最大masterdata文件cards.json约36 MiB、music metas约2.3 MiB，均留10倍以上余量
+constexpr std::size_t MAX_USER_DATA_BYTES = std::size_t(256) << 20;
+constexpr std::size_t MAX_MASTER_DATA_FILE_BYTES = std::size_t(512) << 20;
+constexpr std::size_t MAX_MUSIC_METAS_BYTES = std::size_t(256) << 20;
+constexpr std::size_t MAX_MUSIC_SCORE_BYTES = std::size_t(64) << 20;
+// wasm的options JSON可以内联整份用户数据（批量时可能多份），上限按用户数据上限放宽
+constexpr std::size_t MAX_OPTIONS_JSON_BYTES = std::size_t(512) << 20;
+// limit会被引擎乘以最多8倍用于种子/候选池，且结果全部常驻内存
+constexpr int MAX_RECOMMEND_LIMIT = 10000;
+// 默认种群10000；种群与子代各占一份内存
+constexpr int MAX_GA_POP_SIZE = 1000000;
+// 加成百分比，引擎内部会乘2
+constexpr int MAX_TARGET_BONUS = 100000;
+// 综合力/实效上限：避免live分数换算为int时溢出
+constexpr int MAX_DECK_POWER = 10000000;
+constexpr int MAX_SKILL_SCORE_UP = 1000;
+constexpr int MAX_SKILL_LIFE_RECOVERY = 10000;
+constexpr double MAX_BONUS_RATE = 100000.0;
+
+void checkInputSize(std::size_t size, std::size_t limit, const std::string& what) {
+    if (size > limit)
+        throw std::invalid_argument(what + " is too large: " + std::to_string(size)
+            + " bytes (limit " + std::to_string(limit) + " bytes).");
+}
+
+// 文件不存在等情况交给后续加载报错，这里只拦截超大文件
+void checkFileSize(const std::string& path, std::size_t limit, const std::string& what) {
+    std::error_code ec;
+    auto size = std::filesystem::file_size(path, ec);
+    if (!ec)
+        checkInputSize(static_cast<std::size_t>(size), limit, what + " " + path);
+}
+
+void checkFinite(double value, const std::string& name) {
+    if (!std::isfinite(value))
+        throw std::invalid_argument("Invalid " + name + ": must be a finite number.");
+}
+
+void checkIntRange(long long value, long long lo, long long hi, const std::string& name) {
+    if (value < lo || value > hi)
+        throw std::invalid_argument("Invalid " + name + ": " + std::to_string(value)
+            + " (must be between " + std::to_string(lo) + " and " + std::to_string(hi) + ").");
+}
+
+void checkDoubleRange(double value, double lo, double hi, const std::string& name) {
+    checkFinite(value, name);
+    if (value < lo || value > hi)
+        throw std::invalid_argument("Invalid " + name + ": " + std::to_string(value)
+            + " (must be between " + std::to_string(lo) + " and " + std::to_string(hi) + ").");
+}
+
 // yyjson helpers -----------------------------------------------------------
 
 std::string jsonWriteErrorMessage(const yyjson_write_err& err) {
@@ -137,15 +193,87 @@ std::string dumpJson(const json_view& v) {
     return result;
 }
 
-template <typename T>
-std::optional<T> jsonOpt(const json_view& j, const char* key) {
-    if (!j.contains(key) || j[key].is_null()) return std::nullopt;
-    return j[key].get<T>();
-}
-
 std::string jsonTypeName(const json_view& v) {
     const char* type = yyjson_get_type_desc(const_cast<yyjson_val*>(v.raw()));
     return type ? std::string(type) : std::string("null");
+}
+
+template <typename T>
+struct IsStdVector : std::false_type {};
+template <typename T, typename Alloc>
+struct IsStdVector<std::vector<T, Alloc>> : std::true_type {};
+
+[[noreturn]] void throwJsonTypeError(const std::string& name, const char* expected, const json_view& v) {
+    throw std::invalid_argument("Invalid type for " + name + ": expected " + expected
+        + ", got " + jsonTypeName(v) + ".");
+}
+
+// 按类型严格读取（与Python绑定的类型转换一致）：类型不符或整数越界时报错，
+// 而不是像json_view::get那样静默变成0/false/截断
+template <typename T>
+T jsonGetChecked(const json_view& v, const std::string& name) {
+    yyjson_val* raw = const_cast<yyjson_val*>(v.raw());
+    if constexpr (std::is_same_v<T, std::string>) {
+        if (!yyjson_is_str(raw)) throwJsonTypeError(name, "string", v);
+        return v.get<std::string>();
+    } else if constexpr (std::is_same_v<T, bool>) {
+        if (!yyjson_is_bool(raw)) throwJsonTypeError(name, "boolean", v);
+        return yyjson_get_bool(raw);
+    } else if constexpr (std::is_same_v<T, int>) {
+        if (yyjson_is_sint(raw)) {
+            int64_t value = yyjson_get_sint(raw);
+            if (value < INT_MIN || value > INT_MAX)
+                throw std::invalid_argument("Invalid " + name + ": integer out of range.");
+            return static_cast<int>(value);
+        }
+        if (yyjson_is_uint(raw)) {
+            uint64_t value = yyjson_get_uint(raw);
+            if (value > static_cast<uint64_t>(INT_MAX))
+                throw std::invalid_argument("Invalid " + name + ": integer out of range.");
+            return static_cast<int>(value);
+        }
+        throwJsonTypeError(name, "integer", v);
+    } else if constexpr (std::is_same_v<T, double>) {
+        if (!yyjson_is_num(raw)) throwJsonTypeError(name, "number", v);
+        return yyjson_get_num(raw);
+    } else if constexpr (IsStdVector<T>::value) {
+        using Item = typename T::value_type;
+        if (!yyjson_is_arr(raw)) throwJsonTypeError(name, "array", v);
+        T result;
+        result.reserve(v.size());
+        std::size_t index = 0;
+        for (const auto& item : v) {
+            result.push_back(jsonGetChecked<Item>(item, name + "[" + std::to_string(index++) + "]"));
+        }
+        return result;
+    } else {
+        static_assert(!sizeof(T), "Unsupported jsonGetChecked type");
+    }
+}
+
+template <typename T>
+std::optional<T> jsonOpt(const json_view& j, const char* key) {
+    if (!j.contains(key) || j[key].is_null()) return std::nullopt;
+    return jsonGetChecked<T>(j[key], key);
+}
+
+// 可选的嵌套对象（null视为未提供），非对象时报错而不是静默忽略
+std::optional<json_view> jsonOptObject(const json_view& j, const char* key) {
+    if (!j.contains(key) || j[key].is_null()) return std::nullopt;
+    json_view v = j[key];
+    if (!v.is_object()) throwJsonTypeError(key, "object", v);
+    return v;
+}
+
+json_doc parseOptionsJson(const std::string& text, const std::string& source) {
+    checkInputSize(text.size(), MAX_OPTIONS_JSON_BYTES, source);
+    return json_doc::parse(text, source);
+}
+
+json_view requireObjectRoot(const json_doc& doc, const std::string& source) {
+    json_view root = doc.root();
+    if (!root.is_object()) throwJsonTypeError(source, "object", root);
+    return root;
 }
 
 // `user_data_str` may arrive as a JSON string OR an already-parsed JSON object.
@@ -154,11 +282,28 @@ std::string jsonTypeName(const json_view& v) {
 // validation failures from loadFromJson are propagated unchanged.
 void loadUserDataValue(UserData& userdata, const json_view& v) {
     if (v.is_string()) {
+        checkInputSize(yyjson_get_len(const_cast<yyjson_val*>(v.raw())), MAX_USER_DATA_BYTES, "user data");
         userdata.loadFromString(v.get<std::string>());
         return;
     }
     userdata.path.clear();
     userdata.loadFromJson(v);
+}
+
+// 按 user_data_file_path / user_data_str / user_data 的优先级加载用户数据
+std::shared_ptr<UserData> loadUserDataFromOptions(const json_view& opts) {
+    auto userdata = std::make_shared<UserData>();
+    if (auto path = jsonOpt<std::string>(opts, "user_data_file_path")) {
+        checkFileSize(*path, MAX_USER_DATA_BYTES, "user data file");
+        userdata->loadFromFile(*path);
+    } else if (opts.contains("user_data_str") && !opts["user_data_str"].is_null()) {
+        loadUserDataValue(*userdata, opts["user_data_str"]);
+    } else if (opts.contains("user_data") && !opts["user_data"].is_null()) {
+        loadUserDataValue(*userdata, opts["user_data"]);
+    } else {
+        throw std::invalid_argument("Either user_data / user_data_file_path / user_data_str is required.");
+    }
+    return userdata;
 }
 
 class MutableJsonDoc {
@@ -269,6 +414,7 @@ PreparedOptions buildOptions(
     const WasmUserDataHandle* userdataHandle = nullptr
 ) {
     PreparedOptions out;
+    if (!opts.is_object()) throwJsonTypeError("options", "object", opts);
 
     // region
     auto regionStr = jsonOpt<std::string>(opts, "region");
@@ -283,16 +429,7 @@ PreparedOptions buildOptions(
     if (userdataHandle) {
         userdata = userdataHandle->userdata();
     } else {
-        userdata = std::make_shared<UserData>();
-        if (opts.contains("user_data_file_path") && !opts["user_data_file_path"].is_null()) {
-            userdata->loadFromFile(opts["user_data_file_path"].get<std::string>());
-        } else if (opts.contains("user_data_str") && !opts["user_data_str"].is_null()) {
-            loadUserDataValue(*userdata, opts["user_data_str"]);
-        } else if (opts.contains("user_data") && !opts["user_data"].is_null()) {
-            loadUserDataValue(*userdata, opts["user_data"]);
-        } else {
-            throw std::invalid_argument("Either user_data / user_data_file_path / user_data_str is required.");
-        }
+        userdata = loadUserDataFromOptions(opts);
     }
 
     // master/music data
@@ -445,6 +582,8 @@ PreparedOptions buildOptions(
     if (!targetBonusList.empty()) {
         if (config.target != RecommendTarget::Bonus)
             throw std::invalid_argument("target_bonus_list is only valid for bonus target.");
+        for (int bonus : targetBonusList)
+            checkIntRange(bonus, 0, MAX_TARGET_BONUS, "target bonus");
         config.bonusList = targetBonusList;
     }
 
@@ -471,6 +610,9 @@ PreparedOptions buildOptions(
         !opts["custom_bonus_character_support_units"].is_null()) {
         std::unordered_map<int, int> supportUnits;
         json_view supportUnitsJson = opts["custom_bonus_character_support_units"];
+        // yyjson_obj_iter_with不检查类型，对数组/字符串迭代会越界读
+        if (!supportUnitsJson.is_object())
+            throwJsonTypeError("custom_bonus_character_support_units", "object", supportUnitsJson);
         yyjson_obj_iter iter = yyjson_obj_iter_with(supportUnitsJson.raw());
         yyjson_val* key = nullptr;
         while ((key = yyjson_obj_iter_next(&iter))) {
@@ -489,7 +631,8 @@ PreparedOptions buildOptions(
                     "Invalid custom bonus support unit character ID key: " + cidKey +
                     " (value type: " + jsonTypeName(value) + ")");
             }
-            std::string unitName = value.get<std::string>();
+            std::string unitName = jsonGetChecked<std::string>(
+                value, "custom_bonus_character_support_units." + cidKey);
             if (cid < 1 || cid > 26)
                 throw std::invalid_argument("Invalid custom bonus support unit character ID: " + std::to_string(cid));
             if (cid < 21 || cid > 26)
@@ -520,6 +663,7 @@ PreparedOptions buildOptions(
     else if (algorithm == "ga") config.algorithm = RecommendAlgorithm::GA;
     else if (algorithm == "dfs_ga") config.algorithm = RecommendAlgorithm::DFS_GA;
     else if (algorithm == "rl") config.algorithm = RecommendAlgorithm::RL;
+    else if (algorithm == "xbb") config.algorithm = RecommendAlgorithm::XBB;
 
     config.filterOtherUnit = jsonOpt<bool>(opts, "filter_other_unit").value_or(false);
 
@@ -539,7 +683,7 @@ PreparedOptions buildOptions(
 
     // limit / member
     config.limit = jsonOpt<int>(opts, "limit").value_or(10);
-    if (config.limit < 1)
+    if (config.limit < 1 || config.limit > MAX_RECOMMEND_LIMIT)
         throw std::invalid_argument("Invalid limit: " + std::to_string(config.limit));
 
     config.member = jsonOpt<int>(opts, "member").value_or(5);
@@ -614,6 +758,7 @@ PreparedOptions buildOptions(
     if (auto v = jsonOpt<double>(opts, "multi_live_score_up_lower_bound")) {
         if (!Enums::LiveType::isMulti(out.liveType))
             throw std::invalid_argument("multi_live_score_up_lower_bound is only valid for multi live.");
+        checkFinite(*v, "multi live score up lower bound");
         config.multiScoreUpLowerBound = *v;
     }
 
@@ -649,16 +794,16 @@ PreparedOptions buildOptions(
 
     // rarity card configs
     auto applyCardConfig = [](CardConfig& dst, const json_view& src) {
-        if (src.contains("disable") && !src["disable"].is_null()) dst.disable = src["disable"].get<bool>();
-        if (src.contains("level_max") && !src["level_max"].is_null()) dst.rankMax = src["level_max"].get<bool>();
-        if (src.contains("episode_read") && !src["episode_read"].is_null()) dst.episodeRead = src["episode_read"].get<bool>();
-        if (src.contains("master_max") && !src["master_max"].is_null()) dst.masterMax = src["master_max"].get<bool>();
-        if (src.contains("skill_max") && !src["skill_max"].is_null()) dst.skillMax = src["skill_max"].get<bool>();
-        if (src.contains("canvas") && !src["canvas"].is_null()) dst.canvas = src["canvas"].get<bool>();
-        if (src.contains("level") && !src["level"].is_null()) dst.level = src["level"].get<int>();
-        if (src.contains("skill_level") && !src["skill_level"].is_null()) dst.skillLevel = src["skill_level"].get<int>();
-        if (src.contains("master_rank") && !src["master_rank"].is_null()) dst.masterRank = src["master_rank"].get<int>();
-        if (src.contains("episode_read_count") && !src["episode_read_count"].is_null()) dst.episodeReadCount = src["episode_read_count"].get<int>();
+        if (auto v = jsonOpt<bool>(src, "disable")) dst.disable = *v;
+        if (auto v = jsonOpt<bool>(src, "level_max")) dst.rankMax = *v;
+        if (auto v = jsonOpt<bool>(src, "episode_read")) dst.episodeRead = *v;
+        if (auto v = jsonOpt<bool>(src, "master_max")) dst.masterMax = *v;
+        if (auto v = jsonOpt<bool>(src, "skill_max")) dst.skillMax = *v;
+        if (auto v = jsonOpt<bool>(src, "canvas")) dst.canvas = *v;
+        if (auto v = jsonOpt<int>(src, "level")) dst.level = *v;
+        if (auto v = jsonOpt<int>(src, "skill_level")) dst.skillLevel = *v;
+        if (auto v = jsonOpt<int>(src, "master_rank")) dst.masterRank = *v;
+        if (auto v = jsonOpt<int>(src, "episode_read_count")) dst.episodeReadCount = *v;
     };
 
     const std::vector<std::pair<std::string, std::string>> rarityKeys = {
@@ -670,16 +815,21 @@ PreparedOptions buildOptions(
     };
     for (const auto& [rarity, key] : rarityKeys) {
         CardConfig cc;
-        if (opts.contains(key) && !opts[key].is_null())
-            applyCardConfig(cc, opts[key]);
+        if (auto src = jsonOptObject(opts, key.c_str()))
+            applyCardConfig(cc, *src);
         config.cardConfig[mapEnum(EnumMap::cardRarityType, rarity)] = cc;
     }
 
     if (opts.contains("single_card_configs") && !opts["single_card_configs"].is_null()) {
-        for (const auto& sc : opts["single_card_configs"]) {
+        json_view singleCardConfigs = opts["single_card_configs"];
+        if (!singleCardConfigs.is_array())
+            throwJsonTypeError("single_card_configs", "array", singleCardConfigs);
+        for (const auto& sc : singleCardConfigs) {
+            if (!sc.is_object())
+                throwJsonTypeError("single_card_configs item", "object", sc);
             CardConfig cc;
             applyCardConfig(cc, sc);
-            int card_id = sc.at("card_id").get<int>();
+            int card_id = jsonGetChecked<int>(sc.at("card_id"), "single_card_configs.card_id");
             config.singleCardConfig[card_id] = cc;
         }
     }
@@ -688,8 +838,9 @@ PreparedOptions buildOptions(
     if (auto v = jsonOpt<bool>(opts, "support_skill_max")) config.supportSkillMax = *v;
 
     // SA options
-    if (algorithm == "sa" && opts.contains("sa_options") && !opts["sa_options"].is_null()) {
-        json_view sa = opts["sa_options"];
+    auto saOptions = jsonOptObject(opts, "sa_options");
+    if (algorithm == "sa" && saOptions) {
+        json_view sa = *saOptions;
         if (auto v = jsonOpt<int>(sa, "run_num")) config.saRunCount = *v;
         if (config.saRunCount < 1)
             throw std::invalid_argument("Invalid sa run count: " + std::to_string(config.saRunCount));
@@ -704,17 +855,17 @@ PreparedOptions buildOptions(
         if (config.saMaxTimeMs < 0)
             throw std::invalid_argument("Invalid sa max time ms: " + std::to_string(config.saMaxTimeMs));
         if (auto v = jsonOpt<double>(sa, "start_temprature")) config.saStartTemperature = *v;
-        if (config.saStartTemperature < 0)
+        if (!std::isfinite(config.saStartTemperature) || config.saStartTemperature < 0)
             throw std::invalid_argument("Invalid sa start temperature: " + std::to_string(config.saStartTemperature));
         if (auto v = jsonOpt<double>(sa, "cooling_rate")) config.saCoolingRate = *v;
-        if (config.saCoolingRate < 0 || config.saCoolingRate > 1)
+        if (!std::isfinite(config.saCoolingRate) || config.saCoolingRate < 0 || config.saCoolingRate > 1)
             throw std::invalid_argument("Invalid sa cooling rate: " + std::to_string(config.saCoolingRate));
         if (auto v = jsonOpt<bool>(sa, "debug")) config.saDebug = *v;
     }
 
     // GA options
-    if (opts.contains("ga_options") && !opts["ga_options"].is_null()) {
-        json_view ga = opts["ga_options"];
+    if (auto gaOptions = jsonOptObject(opts, "ga_options")) {
+        json_view ga = *gaOptions;
         if (auto v = jsonOpt<int>(ga, "seed")) config.gaSeed = *v;
         if (auto v = jsonOpt<bool>(ga, "debug")) config.gaDebug = *v;
         if (auto v = jsonOpt<int>(ga, "max_iter")) config.gaMaxIter = *v;
@@ -724,7 +875,7 @@ PreparedOptions buildOptions(
         if (config.gaMaxIterNoImprove < 1)
             throw std::invalid_argument("Invalid ga max no improve iter: " + std::to_string(config.gaMaxIterNoImprove));
         if (auto v = jsonOpt<int>(ga, "pop_size")) config.gaPopSize = *v;
-        if (config.gaPopSize < 1)
+        if (config.gaPopSize < 1 || config.gaPopSize > MAX_GA_POP_SIZE)
             throw std::invalid_argument("Invalid ga pop size: " + std::to_string(config.gaPopSize));
         if (auto v = jsonOpt<int>(ga, "parent_size")) config.gaParentSize = *v;
         if (config.gaParentSize < 1 || config.gaParentSize > config.gaPopSize)
@@ -733,13 +884,14 @@ PreparedOptions buildOptions(
         if (config.gaEliteSize < 0 || config.gaEliteSize > config.gaPopSize)
             throw std::invalid_argument("Invalid ga elite size: " + std::to_string(config.gaEliteSize));
         if (auto v = jsonOpt<double>(ga, "crossover_rate")) config.gaCrossoverRate = *v;
-        if (config.gaCrossoverRate < 0 || config.gaCrossoverRate > 1)
+        if (!std::isfinite(config.gaCrossoverRate) || config.gaCrossoverRate < 0 || config.gaCrossoverRate > 1)
             throw std::invalid_argument("Invalid ga crossover rate: " + std::to_string(config.gaCrossoverRate));
         if (auto v = jsonOpt<double>(ga, "base_mutation_rate")) config.gaBaseMutationRate = *v;
-        if (config.gaBaseMutationRate < 0 || config.gaBaseMutationRate > 1)
+        if (!std::isfinite(config.gaBaseMutationRate) || config.gaBaseMutationRate < 0 || config.gaBaseMutationRate > 1)
             throw std::invalid_argument("Invalid ga base mutation rate: " + std::to_string(config.gaBaseMutationRate));
         if (auto v = jsonOpt<double>(ga, "no_improve_iter_to_mutation_rate"))
             config.gaNoImproveIterToMutationRate = *v;
+        checkFinite(config.gaNoImproveIterToMutationRate, "ga no improve iter to mutation rate");
     }
 
     return out;
@@ -867,7 +1019,21 @@ yyjson_mut_val* liveExactDetailToJson(yyjson_mut_doc* doc, const LiveExactDetail
     return j;
 }
 
+// recommendMusic输入卡组的数值校验（卡牌数量由live计算本身校验）
+void validateMusicDeck(const DeckDetail& deck, double multiLiveScoreUp) {
+    checkIntRange(deck.power.total, 0, MAX_DECK_POWER, "deck total_power");
+    checkDoubleRange(deck.eventBonus.value_or(0.0), 0, MAX_BONUS_RATE, "deck event_bonus_rate");
+    checkDoubleRange(deck.supportDeckBonus.value_or(0.0), 0, MAX_BONUS_RATE, "deck support_deck_bonus_rate");
+    checkFinite(multiLiveScoreUp, "deck multi_live_score_up");
+    for (const auto& card : deck.cards) {
+        checkDoubleRange(card.skill.scoreUp, 0, MAX_SKILL_SCORE_UP, "card skill_score_up");
+        checkDoubleRange(card.skill.lifeRecovery, 0, MAX_SKILL_LIFE_RECOVERY, "card skill_life_recovery");
+        checkFinite(card.eventBonus.value_or(0.0), "card event_bonus_rate");
+    }
+}
+
 DeckDetail deckFromJson(const json_view& j) {
+    if (!j.is_object()) throwJsonTypeError("deck", "object", j);
     DeckDetail deck{};
     deck.power = DeckPowerDetail{
         .base = j.value("base_power", 0),
@@ -904,10 +1070,12 @@ DeckDetail deckFromJson(const json_view& j) {
             .episode1Read = c.value("episode1_read", false),
             .episode2Read = c.value("episode2_read", false),
             .afterTraining = c.value("after_training", false),
-            .defaultImage = defaultImage.empty() ? 0 : mapEnum(EnumMap::defaultImage, defaultImage),
+            // 只查不插：任意字符串不能撑大全局枚举表；未知值不参与live计算，按0处理
+            .defaultImage = defaultImage.empty() ? 0 : findEnum(EnumMap::defaultImage, defaultImage).value_or(0),
             .hasCanvasBonus = c.value("has_canvas_bonus", false),
         });
     }
+    validateMusicDeck(deck, deck.multiLiveScoreUp);
     return deck;
 }
 
@@ -1061,19 +1229,27 @@ public:
                 m[key] = v.as<std::string>();
             } else {
                 emscripten::val js = emscripten::val::global("JSON").call<emscripten::val>("stringify", v);
+                // JSON.stringify(undefined/函数)返回undefined，as<std::string>会直接abort
+                if (!js.isString())
+                    throw std::invalid_argument("Master data value is not JSON-serializable: " + key);
                 m[key] = js.as<std::string>();
             }
+            checkInputSize(m[key].size(), MAX_MASTER_DATA_FILE_BYTES, "master data string " + key);
         }
-        region_masterdata[it->second] = std::make_shared<MasterData>();
-        region_masterdata[it->second]->loadFromStrings(m);
+        // 先加载到新对象、成功后再替换：失败时该区服保留原数据，不会留下半加载状态
+        auto masterData = std::make_shared<MasterData>();
+        masterData->loadFromStrings(m);
+        region_masterdata[it->second] = std::move(masterData);
     }
 
     void updateMusicmetasFromString(const std::string& s, const std::string& region) {
         auto it = REGION_ENUM_MAP.find(region);
         if (it == REGION_ENUM_MAP.end())
             throw std::invalid_argument("Invalid region: " + region);
-        region_musicmetas[it->second] = std::make_shared<MusicMetas>();
-        region_musicmetas[it->second]->loadFromString(s);
+        checkInputSize(s.size(), MAX_MUSIC_METAS_BYTES, "music metas string");
+        auto musicMetas = std::make_shared<MusicMetas>();
+        musicMetas->loadFromString(s);
+        region_musicmetas[it->second] = std::move(musicMetas);
     }
 
     WasmUserDataHandle* createUserData(
@@ -1087,13 +1263,14 @@ public:
         if (masterdataIt == region_masterdata.end())
             throw std::invalid_argument("Master data not found for region: " + region);
 
+        checkInputSize(userdataJson.size(), MAX_USER_DATA_BYTES, "user data");
         auto userdata = std::make_shared<UserData>();
         userdata->loadFromString(userdataJson);
         return new WasmUserDataHandle(regionIt->second, masterdataIt->second, std::move(userdata));
     }
 
     std::string recommend(const std::string& optionsJson) {
-        auto optsDoc = json_doc::parse(optionsJson, "wasm recommend options");
+        auto optsDoc = parseOptionsJson(optionsJson, "wasm recommend options");
         return recommendFromOptions(optsDoc.root());
     }
 
@@ -1101,7 +1278,7 @@ public:
         const std::string& optionsJson,
         const WasmUserDataHandle& userdataHandle
     ) {
-        auto optsDoc = json_doc::parse(optionsJson, "wasm recommend options");
+        auto optsDoc = parseOptionsJson(optionsJson, "wasm recommend options");
         return recommendFromOptions(optsDoc.root(), &userdataHandle);
     }
 
@@ -1109,7 +1286,7 @@ public:
     // 以-pthread构建（需站点开启COOP/COEP）并调用setEngineThreadCount后各项并行执行；
     // 无线程构建自动退化为顺序执行，行为一致。
     std::string recommendBatch(const std::string& optionsJsonArray) {
-        auto arrDoc = json_doc::parse(optionsJsonArray, "wasm recommendBatch options array");
+        auto arrDoc = parseOptionsJson(optionsJsonArray, "wasm recommendBatch options array");
         return recommendBatchFromOptions(arrDoc.root());
     }
 
@@ -1117,13 +1294,13 @@ public:
         const std::string& optionsJsonArray,
         const WasmUserDataHandle& userdataHandle
     ) {
-        auto arrDoc = json_doc::parse(optionsJsonArray, "wasm recommendBatch options array");
+        auto arrDoc = parseOptionsJson(optionsJsonArray, "wasm recommendBatch options array");
         return recommendBatchFromOptions(arrDoc.root(), &userdataHandle);
     }
 
     std::string recommendAreaItems(const std::string& optionsJson) {
-        auto optsDoc = json_doc::parse(optionsJson, "wasm area item recommend options");
-        json_view opts = optsDoc.root();
+        auto optsDoc = parseOptionsJson(optionsJson, "wasm area item recommend options");
+        json_view opts = requireObjectRoot(optsDoc, "wasm area item recommend options");
 
         auto regionStr = jsonOpt<std::string>(opts, "region");
         if (!regionStr) throw std::invalid_argument("region is required.");
@@ -1134,16 +1311,7 @@ public:
         if (!region_masterdata.count(region))
             throw std::invalid_argument("Master data not found for region: " + *regionStr);
 
-        auto userdata = std::make_shared<UserData>();
-        if (opts.contains("user_data_file_path") && !opts["user_data_file_path"].is_null()) {
-            userdata->loadFromFile(opts["user_data_file_path"].get<std::string>());
-        } else if (opts.contains("user_data_str") && !opts["user_data_str"].is_null()) {
-            loadUserDataValue(*userdata, opts["user_data_str"]);
-        } else if (opts.contains("user_data") && !opts["user_data"].is_null()) {
-            loadUserDataValue(*userdata, opts["user_data"]);
-        } else {
-            throw std::invalid_argument("Either user_data / user_data_file_path / user_data_str is required.");
-        }
+        auto userdata = loadUserDataFromOptions(opts);
         auto cardIds = jsonOpt<std::vector<int>>(opts, "card_ids");
         if (!cardIds || cardIds->empty())
             throw std::invalid_argument("card_ids is required.");
@@ -1170,8 +1338,8 @@ public:
     }
 
     std::string recommendMusic(const std::string& optionsJson) {
-        auto optsDoc = json_doc::parse(optionsJson, "wasm music recommend options");
-        json_view opts = optsDoc.root();
+        auto optsDoc = parseOptionsJson(optionsJson, "wasm music recommend options");
+        json_view opts = requireObjectRoot(optsDoc, "wasm music recommend options");
 
         auto regionStr = jsonOpt<std::string>(opts, "region");
         if (!regionStr) throw std::invalid_argument("region is required.");
@@ -1208,6 +1376,10 @@ public:
         if ((multiTeammateScoreUp || multiTeammatePower) && !Enums::LiveType::isMulti(liveType)) {
             throw std::invalid_argument("multi live teammate options are only valid for multi live.");
         }
+        if (multiTeammateScoreUp)
+            checkIntRange(*multiTeammateScoreUp, 0, 1000, "multi live teammate score up");
+        if (multiTeammatePower)
+            checkIntRange(*multiTeammatePower, 0, 10000000, "multi live teammate power");
 
         MusicRecommend r(dataProvider);
         auto result = r.recommendMusic(
@@ -1230,8 +1402,8 @@ public:
     }
 
     std::string calculateExactLive(const std::string& optionsJson) {
-        auto optsDoc = json_doc::parse(optionsJson, "wasm exact live options");
-        json_view opts = optsDoc.root();
+        auto optsDoc = parseOptionsJson(optionsJson, "wasm exact live options");
+        json_view opts = requireObjectRoot(optsDoc, "wasm exact live options");
 
         auto regionStr = jsonOpt<std::string>(opts, "region");
         if (!regionStr) throw std::invalid_argument("region is required.");
@@ -1247,10 +1419,15 @@ public:
         int liveType = getLiveTypeFromOptions(opts);
         int power = jsonOpt<int>(opts, "power").value_or(0);
         if (power <= 0) throw std::invalid_argument("power must be positive.");
+        // 上限避免内部power*5溢出
+        checkIntRange(power, 1, MAX_DECK_POWER, "power");
         auto skills = jsonOpt<std::vector<double>>(opts, "skills").value_or(std::vector<double>{});
+        for (double skill : skills)
+            checkFinite(skill, "skill");
         std::string musicScoreJson = opts["music_score"].is_string()
             ? opts["music_score"].get<std::string>()
             : dumpJson(opts["music_score"]);
+        checkInputSize(musicScoreJson.size(), MAX_MUSIC_SCORE_BYTES, "music score");
         auto musicScore = MusicScore::fromJsonString(musicScoreJson);
 
         std::optional<MusicScore> feverMusicScore = std::nullopt;
@@ -1258,6 +1435,7 @@ public:
             std::string feverJson = opts["fever_music_score"].is_string()
                 ? opts["fever_music_score"].get<std::string>()
                 : dumpJson(opts["fever_music_score"]);
+            checkInputSize(feverJson.size(), MAX_MUSIC_SCORE_BYTES, "fever music score");
             feverMusicScore = MusicScore::fromJsonString(feverJson);
         }
 
@@ -1281,8 +1459,8 @@ public:
     }
 
     std::string getWorldBloomSupportCards(const std::string& optionsJson) {
-        auto optsDoc = json_doc::parse(optionsJson, "wasm world bloom support options");
-        json_view opts = optsDoc.root();
+        auto optsDoc = parseOptionsJson(optionsJson, "wasm world bloom support options");
+        json_view opts = requireObjectRoot(optsDoc, "wasm world bloom support options");
 
         auto regionStr = jsonOpt<std::string>(opts, "region");
         if (!regionStr) throw std::invalid_argument("region is required.");
@@ -1293,16 +1471,8 @@ public:
         if (!region_masterdata.count(region))
             throw std::invalid_argument("Master data not found for region: " + *regionStr);
 
-        auto userdata = std::make_shared<UserData>();
-        if (opts.contains("user_data_file_path") && !opts["user_data_file_path"].is_null()) {
-            userdata->loadFromFile(opts["user_data_file_path"].get<std::string>());
-        } else if (opts.contains("user_data_str") && !opts["user_data_str"].is_null()) {
-            loadUserDataValue(*userdata, opts["user_data_str"]);
-        } else if (opts.contains("user_data") && !opts["user_data"].is_null()) {
-            loadUserDataValue(*userdata, opts["user_data"]);
-        } else {
-            throw std::invalid_argument("Either user_data / user_data_file_path / user_data_str is required.");
-        }
+        auto userdata = loadUserDataFromOptions(opts);
+        const auto& masterdata = region_masterdata.at(region);
 
         int eventId = 0;
         auto eventIdOpt = jsonOpt<int>(opts, "event_id");
@@ -1319,7 +1489,7 @@ public:
                 throw std::invalid_argument("Invalid world bloom finale turn: " + std::to_string(turn));
             eventId = turn == 2
                 ? legacyWorldBloom2FinaleEventId
-                : region_masterdata[region]->getWorldBloomFakeFinaleEventId(turn);
+                : masterdata->getWorldBloomFakeFinaleEventId(turn);
         } else if (worldBloomTurnOpt) {
             int turn = *worldBloomTurnOpt;
             if (turn < 1 || turn > 3)
@@ -1327,14 +1497,14 @@ public:
             if (turn == 3) {
                 if (!worldBloomCharOpt)
                     throw std::invalid_argument("world_bloom_character_id is required for world bloom 3 fake event.");
-                int part = region_masterdata[region]->getWorldBloom3PartByCharacterId(*worldBloomCharOpt);
-                eventId = region_masterdata[region]->getWorldBloomFakeEventId(turn, part);
+                int part = masterdata->getWorldBloom3PartByCharacterId(*worldBloomCharOpt);
+                eventId = masterdata->getWorldBloomFakeEventId(turn, part);
             } else {
                 if (!eventUnitOpt)
                     throw std::invalid_argument("event_unit is required for world bloom fake event.");
                 if (!VALID_UNIT_TYPES.count(*eventUnitOpt))
                     throw std::invalid_argument("Invalid event unit: " + *eventUnitOpt);
-                eventId = region_masterdata[region]->getWorldBloomFakeEventId(
+                eventId = masterdata->getWorldBloomFakeEventId(
                     turn, mapEnum(EnumMap::unit, *eventUnitOpt));
             }
         } else {
@@ -1351,7 +1521,7 @@ public:
 
         DataProvider dataProvider{
             region,
-            region_masterdata[region],
+            masterdata,
             userdata,
             region_musicmetas.count(region) ? region_musicmetas.at(region) : std::shared_ptr<MusicMetas>{},
         };

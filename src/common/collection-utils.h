@@ -2,9 +2,12 @@
 #define COLLECTION_UTILS_H
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <map>
 #include <set>
@@ -263,6 +266,33 @@ class ElementNoFoundError : public std::runtime_error {
 public:
     ElementNoFoundError(const std::string& message) : std::runtime_error(message) {}
 };
+
+// 严格解析十进制整数：整个字符串必须是（可带负号的）数字且不溢出int，否则返回nullopt。
+// 用于masterdata中的字符串数字，替代会抛出无上下文异常、且接受"12abc"的std::stoi
+// double -> int 的饱和转换：越界取边界、NaN 取 0，避免异常数据（超大加成率、综合力等）触发浮点转整型的未定义行为
+inline int saturatingInt(double value) {
+    if (std::isnan(value)) return 0;
+    if (value >= 2147483647.0) return 2147483647;
+    if (value <= -2147483648.0) return -2147483647 - 1;
+    return static_cast<int>(value);
+}
+
+inline int saturatingInt(long long value) {
+    if (value > 2147483647LL) return 2147483647;
+    if (value < -2147483648LL) return -2147483647 - 1;
+    return static_cast<int>(value);
+}
+
+inline std::optional<int> parseDecimalInt(std::string_view text) {
+    int value = 0;
+    const char* begin = text.data();
+    const char* end = text.data() + text.size();
+    auto [ptr, ec] = std::from_chars(begin, end, value);
+    if (ec != std::errc() || ptr != end || text.empty()) {
+        return std::nullopt;
+    }
+    return value;
+}
 
 
 template <typename T, typename U>
