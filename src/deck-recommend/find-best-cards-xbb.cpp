@@ -399,12 +399,14 @@ public:
         challenge = model.challenge;
         finale = eventConfig.isWorldBloomFinale;
         requiredChars = resolveRemainingFixedCharacters(cfg, fixedCards, finale);
-        // 与 resolveLeaderCharacterId 一致：终章队长只来自 forcedLeaderCharacterId，否则是输入首卡的角色
-        //（固定角色的首位此时不是队长）；非终章时固定角色首位为队长
-        if (finale) {
-            if (cfg.forcedLeaderCharacterId) leaderChar = cfg.forcedLeaderCharacterId;
-        } else if (!cfg.fixedCharacters.empty())
+        // 队长：终章优先取 forcedLeaderCharacterId；否则固定角色首位为队长（终章也是如此，
+        // 与 DFS/GA 把固定角色排在卡组最前的结果一致）。两者都没有的终章才枚举队长
+        if (finale && cfg.forcedLeaderCharacterId)
+            leaderChar = cfg.forcedLeaderCharacterId;
+        else if (!cfg.fixedCharacters.empty())
             leaderChar = cfg.fixedCharacters.front();
+        // 终章未指定队长时，引擎取输入首卡的角色作为队长，叶子评估要把队长排到最前
+        leaderFirst = finale && !cfg.forcedLeaderCharacterId;
         autoLeader = cfg.bestSkillAsLeader && cfg.fixedCharacters.empty() && !finale;
         fixedLeader = leaderChar.has_value();
         for (auto& c : cards) maxCardId = std::max(maxCardId, c.cardId);
@@ -496,6 +498,7 @@ private:
     bool skillMatters = true;  // Mysekai 目标与技能无关
     int K = 1, member = 5;
     bool challenge = false, finale = false, autoLeader = false, fixedLeader = false, freeFinaleLeader = false;
+    bool leaderFirst = false;
     std::optional<int> leaderChar;
     std::vector<int> requiredChars;
     std::unordered_set<uint64_t> seen;
@@ -1079,7 +1082,7 @@ private:
             double lx = x->limitedEventBonus.value_or(0.0), ly = y->limitedEventBonus.value_or(0.0);
             return lx != ly ? lx > ly : x->cardId < y->cardId;
         });
-        if (freeFinaleLeader) {  // 引擎取输入首卡的角色作为终章队长
+        if (leaderFirst && leaderChar) {  // 引擎取输入首卡的角色作为终章队长
             auto it = std::find_if(deck.begin(), deck.end(), [&](const CardDetail* x) { return x->characterId == *leaderChar; });
             if (it != deck.end() && it != deck.begin()) std::rotate(deck.begin(), it, it + 1);
         }

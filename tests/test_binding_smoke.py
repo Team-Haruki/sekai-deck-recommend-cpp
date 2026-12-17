@@ -1041,7 +1041,7 @@ class XbbWorldBloomTests(unittest.TestCase):
             "jp",
         )
 
-    def top(self, algorithm, target, extra):
+    def recommend(self, algorithm, target, extra):
         options = {
             "region": "jp",
             "user_data_str": wl3_test_user_data(self.CARDS),
@@ -1054,8 +1054,15 @@ class XbbWorldBloomTests(unittest.TestCase):
             "timeout_ms": 20000,
         }
         options.update(extra)
-        decks = self.engine.recommend(binding.DeckRecommendOptions.from_dict(options)).decks
-        return sorted(target_key(deck, target) for deck in decks)
+        return self.engine.recommend(binding.DeckRecommendOptions.from_dict(options)).decks
+
+    def top(self, algorithm, target, extra):
+        return sorted(target_key(deck, target) for deck in self.recommend(algorithm, target, extra))
+
+    def decks(self, algorithm, target, extra):
+        # In result order, with each deck's cards in order: the first card is the leader.
+        found = self.recommend(algorithm, target, extra)
+        return [(target_key(deck, target), [card.card_id for card in deck.cards]) for deck in found]
 
     def test_power_limit_only_applies_to_third_turn(self):
         for event_id in (163, 202):
@@ -1076,19 +1083,36 @@ class XbbWorldBloomTests(unittest.TestCase):
                 extra = {"world_bloom_finale_turn": 3, "fixed_cards": [1], "fixed_characters": [1, 5, 9]}
                 self.assertEqual(self.top("xbb", target, extra), self.top("dfs", target, extra))
 
-    def test_finale_free_leader_with_every_slot_required(self):
-        # Five required characters fill the deck, so a leader outside them has no slot left.
-        # v0.6.0 still placed that leader as a sixth card and wrote past the node's arrays.
-        required = [1, 2, 5, 6, 9]
+    def test_finale_first_fixed_character_leads(self):
+        # Without a forced leader, the first fixed character leads a finale deck, as it does
+        # in dfs and ga. v0.6.1 let xbb pick whichever leader scored best instead, and v0.6.0
+        # crashed on the five-character cases by placing an outside leader as a sixth card.
+        for target in ("score", "bonus", "power", "skill"):
+            for required in ([1, 5], [5, 1], [9, 1, 5], [1, 2, 5, 6, 9], [9, 6, 5, 2, 1]):
+                with self.subTest(target=target, required=required):
+                    extra = {"world_bloom_finale_turn": 3, "fixed_characters": required}
+                    decks = self.decks("xbb", target, extra)
+                    self.assertTrue(decks)
+                    for _, card_ids in decks:
+                        self.assertEqual(WL3_TEST_CARD_CHARACTERS[card_ids[0]], required[0])
+                    forced = dict(extra, forcedLeaderCharacterId=required[0])
+                    self.assertEqual(decks, self.decks("xbb", target, forced))
+                    for algorithm in ("dfs", "ga"):
+                        self.assertEqual(self.top("xbb", target, extra), self.top(algorithm, target, extra))
+
+    def test_finale_free_leader_with_every_slot_fixed(self):
+        # Five fixed cards fill the deck, so only their own characters can lead it.
+        cards = [1, 2, 3, 6, 7]
         for target in ("score", "bonus", "power", "skill"):
             with self.subTest(target=target):
-                extra = {"world_bloom_finale_turn": 3, "fixed_characters": required, "limit": 50}
+                extra = {"world_bloom_finale_turn": 3, "fixed_cards": cards, "limit": 50}
                 free = self.top("xbb", target, extra)
-                forced = set()
-                for leader in required:
-                    forced.update(self.top("xbb", target, dict(extra, forced_leader_character_id=leader)))
+                forced = []
+                for card_id in cards:
+                    leader = WL3_TEST_CARD_CHARACTERS[card_id]
+                    forced += self.top("xbb", target, dict(extra, forcedLeaderCharacterId=leader))
                 self.assertTrue(free)
-                self.assertEqual(set(free), forced)
+                self.assertEqual(free, sorted(forced))
 
     def test_xbb_matches_dfs_on_world_link(self):
         events = {
