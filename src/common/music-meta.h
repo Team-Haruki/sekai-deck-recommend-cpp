@@ -4,6 +4,7 @@
 #include "common/collection-utils.h"
 
 #include <initializer_list>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -38,12 +39,15 @@ struct MusicMeta {
             musicMeta.fever_score = item.value("fever_score", 0.0);
             musicMeta.fever_end_time = item.value("fever_end_time", 0.0);
             musicMeta.tap_count = item.value("tap_count", 0);
-            // live分数按6个技能位逐位读取技能分数表，长度不足会越界读
-            for (const auto* scores : {&musicMeta.skill_score_solo, &musicMeta.skill_score_auto, &musicMeta.skill_score_multi}) {
-                if (scores->size() < 6) {
-                    throw std::runtime_error("Invalid music meta for music_id=" + std::to_string(musicMeta.music_id)
-                        + ": skill_score_solo/auto/multi must each have 6 entries");
-                }
+            // live分数按6个技能位逐位读取技能分数表，长度不足会越界读。
+            // 只跳过这一条（该歌曲按"未找到"处理），不让整份music metas加载失败
+            bool complete = true;
+            for (const auto* scores : {&musicMeta.skill_score_solo, &musicMeta.skill_score_auto, &musicMeta.skill_score_multi})
+                complete = complete && scores->size() >= 6;
+            if (!complete) {
+                std::cerr << "[sekai-deck-recommend-cpp] warning: skipping music meta music_id=" << musicMeta.music_id
+                          << ": skill_score_solo/auto/multi must each have 6 entries" << std::endl;
+                continue;
             }
             musicMetas.push_back(musicMeta);
         }

@@ -135,17 +135,18 @@ struct XbbModel {
         P = std::min(P, pCap);
         double active = 0;
         if (multi) active = 5 * 0.015 * (tmPower ? P + *tmPower * 4.0 : 5 * P);
-        return int(rate * P * 4 + active);
+        // 与引擎一致的饱和转换（单调，保持上界成立）
+        return saturatingInt(rate * P * 4 + active);
     }
 
     int eventPoint(int score, double bonus) const {
         double mr = musicRate / 100., dr = bonus / 100. + 1;
-        if (!multi) return int((100 + int(score / 20000)) * mr * dr);
+        if (!multi) return saturatingInt((100 + int(score / 20000)) * mr * dr);
         long long other = 4LL * score;
         int tm = int(std::min<long long>(other, ceiling) / 340000.);
         double baseScore = 110 + int(score / 17000.) + tm;
-        if (cheerful) return int(int(baseScore * mr * dr) * lifeRate);
-        return int(baseScore * mr * dr);
+        if (cheerful) return saturatingInt(saturatingInt(baseScore * mr * dr) * lifeRate);
+        return saturatingInt(baseScore * mr * dr);
     }
 
     // 目标值的单调"盒"上界
