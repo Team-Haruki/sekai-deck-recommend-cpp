@@ -1,5 +1,7 @@
 #include "card-information/card-power-calculator.h"
 
+#include "common/collection-utils.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -15,13 +17,39 @@ bool usesBasisPointBonus(Region region)
     return region == Region::TW || region == Region::KR || region == Region::CN;
 }
 
+// Real rates are below 100 %. Malformed masterdata can carry one that overflows float, and
+// converting inf or NaN to an integer is undefined, so a rate is capped far above any real one.
+constexpr double kMaxBonusBasisPoints = 1e6;
+// Keeps the running sum of rate * stat inside long long: one term is at most 1e6 * 2^31.
+constexpr long long kMaxBasisPointSum = 4'000'000'000'000'000'000LL;
+
 long long bonusBasisPoints(double rate)
 {
     double x = double(float(rate) * 100.0f);
+    if (std::isnan(x)) return 0;
+    x = std::clamp(x, -kMaxBonusBasisPoints, kMaxBonusBasisPoints);
     double r = std::floor(x);
     double frac = x - r;
     if (frac > 0.5 || (frac == 0.5 && std::fmod(r, 2.0) != 0.0)) r += 1.0;  // C# Math.Round: ties to even
     return (long long)r;
+}
+
+void addBasisPoints(long long& sum, double rate, int stat)
+{
+    long long points = bonusBasisPoints(rate);
+    if ((points >= (long long)kMaxBonusBasisPoints || points <= -(long long)kMaxBonusBasisPoints) && stat != 0) {
+        // A capped rate must not pass as a plausible bonus: push the sum to its bound so the
+        // caller's power range check rejects the card.
+        sum = (points > 0) == (stat > 0) ? kMaxBasisPointSum : -kMaxBasisPointSum;
+        return;
+    }
+    sum = std::clamp(sum + points * stat, -kMaxBasisPointSum, kMaxBasisPointSum);
+}
+
+// total += floor(value), saturating instead of converting an out-of-range double to int
+void addFloored(int& total, double value)
+{
+    total = saturatingInt(double(total) + std::floor(value));
 }
 
 }  // namespace
@@ -194,16 +222,16 @@ int CardPowerCalculator::getAreaItemBonusPower(const std::vector<AreaItemLevel> 
             }
             for (int i = 0; i < 3; ++i) {
                 areaItemBonus[i] += rates[i] * 0.01 * basePower[i];
-                basisPoints += bonusBasisPoints(rates[i]) * basePower[i];
+                addBasisPoints(basisPoints, rates[i], basePower[i]);
             }
         }
     }
     if (usesBasisPointBonus(dataProvider.region))
-        return int(basisPoints / 10000);
+        return saturatingInt(basisPoints / 10000);
     // 三个维度单独计算后向下取整再累加
     int total = 0;
     for (int i = 0; i < 3; ++i) {
-        total += std::floor(areaItemBonus[i]);
+        addFloored(total, areaItemBonus[i]);
     }
     return total;
 }
@@ -306,14 +334,14 @@ int CardPowerCalculator::getMultiUnitAreaItemBonusPower(
         };
         for (int k = 0; k < 3; ++k) {
             areaItemBonus[k] += rates[k] * 0.01 * basePower[k];
-            basisPoints += bonusBasisPoints(rates[k]) * basePower[k];
+            addBasisPoints(basisPoints, rates[k], basePower[k]);
         }
     }
     if (usesBasisPointBonus(dataProvider.region))
-        return int(basisPoints / 10000);
+        return saturatingInt(basisPoints / 10000);
     int total = 0;
     for (int k = 0; k < 3; ++k) {
-        total += std::floor(areaItemBonus[k]);
+        addFloored(total, areaItemBonus[k]);
     }
     return total;
 }
@@ -335,12 +363,13 @@ int CardPowerCalculator::getCharacterBonusPower(const BasePower &basePower, int 
     if (usesBasisPointBonus(dataProvider.region)) {
         long long basisPoints = 0;
         for (int i = 0; i < 3; ++i)
-            basisPoints += bonusBasisPoints(rates[i]) * basePower[i];
-        return int(basisPoints / 10000);
+            addBasisPoints(basisPoints, rates[i], basePower[i]);
+        return saturatingInt(basisPoints / 10000);
     }
     int total = 0;
     for (int i = 0; i < 3; ++i) {
-        total += std::floor(float(rates[i]) * float(0.01) * float(basePower[i]));
+        // The sum stays in float, as before
+        total = saturatingInt(double(float(total) + std::floor(float(rates[i]) * float(0.01) * float(basePower[i]))));
     }
     return total;
 }
@@ -385,7 +414,7 @@ int CardPowerCalculator::getGateBonusPower(const BasePower &basePower, const std
         return 0;
     // 按各个综合分别计算加成，其中powerBonusRate单位是1%
     double total = sumPower(basePower) * selected->powerBonusRate * 0.01;
-    return std::floor(total);
+    return saturatingInt(std::floor(total));
 }
 
 int CardPowerCalculator::sumPower(const BasePower &power)
