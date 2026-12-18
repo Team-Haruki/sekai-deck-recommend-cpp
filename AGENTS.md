@@ -285,6 +285,14 @@ the deck-service integration build:
 - `src/data-provider/user-data.cpp` and `src/user-data/*`: downstream runtime
   userdata compatibility.
 - `src/card-information/*`: power breakdowns and card state normalization.
+- `src/deck-recommend/find-best-cards-xbb.cpp`: every bound has to hold for
+  every request shape, or XBB silently drops better decks. The shapes that have
+  gone wrong are a fixed leader in solo or auto live (another member can out-skill
+  the leader), a repeated index in `specific_skill_order`, and a teammate score-up
+  with a specific order. After changing a bound, check that a short `limit`
+  returns the head of the list from a `limit` above the number of decks, as
+  `XbbSkillSlotBoundTests` does: with no threshold nothing is pruned, so the
+  long list does not depend on the bounds.
 
 ## Performance & Regression Verification
 

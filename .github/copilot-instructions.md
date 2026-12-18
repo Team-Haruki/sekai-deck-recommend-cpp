@@ -107,6 +107,14 @@ be validated with the local harness in `tools/bench/` (see its README):
 Fixtures (masterdata, music metas, user suite) are local-only and must
 never be committed.
 
+Every bound in `src/deck-recommend/find-best-cards-xbb.cpp` has to hold for
+every request shape, or XBB silently drops better decks. The shapes that have
+gone wrong are a fixed leader in solo or auto live, a repeated index in
+`specific_skill_order`, and a teammate score-up with a specific order. After
+changing a bound, check that a short `limit` returns the head of the list from
+a `limit` above the number of decks, as `XbbSkillSlotBoundTests` does. See
+"High-Risk Areas" in AGENTS.md.
+
 ## Safety Checks (sanitizers, fuzzing, hardening)
 
 Commands and details are in `tools/bench/README.md` (加固、消毒器与 fuzz):

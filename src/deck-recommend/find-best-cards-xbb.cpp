@@ -31,8 +31,11 @@ struct XbbModel {
     int member = 5, pad = 0;
     double pCap = 1e18;
     double lowerBoundScoreUp = 0;
-    // 割模型系数：R(=score/P) <= rho0 + rhoM*M + rhoS*sumS ; score <= P*R + cAdd
-    double rho0 = 0, rhoM = 0, rhoS = 0, cAdd = 0, lifeRate = 1.0;
+    // 割模型系数：R(=score/P) <= rho0 + rhoM*M + rhoX*max(0, X-M) + rhoS*sumS ; score <= P*R + cAdd
+    // M 是队长技能上界，X 是全队最高技能上界。队长自由时 X == M，rhoX 一项为 0
+    double rho0 = 0, rhoM = 0, rhoS = 0, rhoX = 0, cAdd = 0, lifeRate = 1.0;
+    // 单人指定顺序且不是成员下标的排列：同一张卡可以占多个技能段，每一段都只能按最高技能估计
+    bool soloAnySlot = false;
 
     void init(const MusicMeta& mm, int liveType, const DeckRecommendConfig& cfg, const MasterData& masterData,
               const EventConfig& eventConfig, int cardCount) {
@@ -68,7 +71,13 @@ struct XbbModel {
             double act = tmPower ? 0.075 : 0.375;
             cAdd = tmPower ? 0.3 * *tmPower : 0.0;
             double selfCoef, otherConst = 0;  // rate <= base + self*selfCoef/100 + otherConst
-            if (tmScoreUp) {
+            if (tmScoreUp && order == LiveSkillOrder::specific && specific.size() == 5) {
+                // 指定顺序下自己和队友各占哪几段是确定的（与 liveScore 相同的划分），自己可以占不止一段
+                double selfRate = r[5], otherRate = 0;
+                for (int k = 0; k < 5; ++k) ((specific[k] == 0 || specific[k] >= 5) ? selfRate : otherRate) += r[k];
+                selfCoef = selfRate;
+                otherConst = *tmScoreUp * otherRate / 100.0;
+            } else if (tmScoreUp) {
                 selfCoef = r[5] + rs[4];
                 otherConst = *tmScoreUp * (rs[1] + rs[2] + rs[3] + rs[4]) / 100.0;
             } else {
@@ -79,10 +88,29 @@ struct XbbModel {
             rhoM = 4 * selfCoef / 100.0 * (0.8 + 0.2 * pad);
             rhoS = 4 * selfCoef / 100.0 * 0.2;
         } else {
-            // sum_k s_(k) r_(k) + lead*r5 <= M*(rs4 - rs3 + r5) + (sumS + pad*M)*rs3
+            // sum_k s_(k) r_(k) + lead*r5 <= X*(rs4 - rs3) + M*r5 + (sumS + pad*M)*rs3
+            //                              = M*(rs4 - rs3 + r5) + (X - M)*(rs4 - rs3) + (sumS + pad*M)*rs3
+            // 倍率最高的一段可能由技能高于队长的成员占用，所以这一项用 X 而不是 M
             rho0 = 4 * base;
             rhoM = 4 * (rs[4] - rs[3] + r[5] + pad * rs[3]) / 100.0;
             rhoS = 4 * rs[3] / 100.0;
+            rhoX = 4 * (rs[4] - rs[3]) / 100.0;
+            if (order == LiveSkillOrder::specific) {
+                std::vector<char> seen(member, 0);
+                bool permutation = int(specific.size()) == member;
+                for (int idx : specific) {
+                    if (idx < 0 || idx >= member || seen[idx]) permutation = false;
+                    else seen[idx] = 1;
+                }
+                if (!permutation) {
+                    // sum_k s_spec(k) r_k + lead*r5 <= X*sum5 + M*r5 = M*(sum5 + r5) + (X - M)*sum5
+                    soloAnySlot = true;
+                    double sum5 = sum6 - r[5];
+                    rhoM = 4 * (sum5 + r[5]) / 100.0;
+                    rhoS = 0;
+                    rhoX = 4 * sum5 / 100.0;
+                }
+            }
         }
     }
 
@@ -127,6 +155,8 @@ struct XbbModel {
                 for (int k = 0; k < 5; ++k) avg += sk5[k];
                 avg /= 5;
                 for (int k = 0; k < 5; ++k) rate += avg * r[k] / 100.;
+            } else if (soloAnySlot) {  // 每一段都可能是最高技能
+                for (int k = 0; k < 5; ++k) rate += sk5[0] * r[k] / 100.;
             } else {  // best，以及specific的上界
                 for (int k = 0; k < 5; ++k) rate += sk5[4 - k] * rs[k] / 100.;
             }
@@ -170,6 +200,8 @@ struct XbbModel {
     // ---- 割界用的连续乘积模型（Score 与 Mysekai 目标）
     bool hasCut() const { return target == RecommendTarget::Score || target == RecommendTarget::Mysekai; }
     double Rof(double M, double sumS) const { return rho0 + rhoM * M + rhoS * sumS; }
+    // 最高技能超出队长技能的部分对 R 的贡献。队长自由或多人时为 0
+    double extraR(double M, double X) const { return rhoX * std::max(0.0, X - M); }
     // (A, C) 对，满足 value <= scale*(A + C*score)*E, score <= P*R + cAdd
     int forms(double A[2], double C[2], double& scale) const {
         if (!hasEventPoint) {  // 挑战live：value = score*(1+1e-7)
@@ -229,8 +261,9 @@ struct XbbModel {
         }
         return best;
     }
-    // 已知 w·x <= W（x = (P, sumS, B) 含常数项的总量）与盒 (Pub, M, Sub, Bub) 时目标值的上界
-    double cut(double W, double wP, double wS, double wB, double Pub, double M, double Sub, double Bub, double liveScoreBox) const {
+    // 已知 w·x <= W（x = (P, sumS, B) 含常数项的总量）与盒 (Pub, M, Sub, Bub) 时目标值的上界。
+    // X 是全队最高技能的上界，只在它高于队长技能 M 时起作用
+    double cut(double W, double wP, double wS, double wB, double Pub, double M, double X, double Sub, double Bub, double liveScoreBox) const {
         Pub = std::min(Pub, pCap);
         if (target == RecommendTarget::Mysekai) {
             // value <= 500 * P' * E', P' = 1 + P/450000 + 1e-7, E' = 1 + (B+1e-6)/100
@@ -248,10 +281,11 @@ struct XbbModel {
         }
         double A[2], C[2], scale;
         int nf = forms(A, C, scale);
-        double Rub = Rof(M, Sub);
+        double extra = extraR(M, X);
+        double Rub = Rof(M, Sub) + extra;
         double Eub = hasEventPoint ? 1 + Bub / 100. : 1.0;
         double a = wP, b = rhoS > 0 ? wS / rhoS : 0, c = hasEventPoint ? 100 * wB : 0;
-        double T = W + b * (rho0 + rhoM * M) + c;
+        double T = W + b * (rho0 + rhoM * M + extra) + c;
         double Qbox = Pub * Rub;
         double kappa = (a > 0 && b > 0) ? 1 / (4 * a * b) : 0;  // 0 => 只用 Qbox
         double thi = a * Pub + b * Rub;
@@ -845,7 +879,10 @@ private:
         double m = B.leaderMax[leaderChar.value_or(0)];
         auto skills = B.rootSsv;
         if (member < 5) {
-            std::fill(skills.begin() + member, skills.end(), m);
+            // 与 nodeUB 相同：填充位取队长上界和成员技能上界中的最大者
+            double x = m;
+            for (int i = 0; i < member; ++i) x = std::max(x, skills[i]);
+            std::fill(skills.begin() + member, skills.end(), x);
             std::sort(skills.begin(), skills.end(), std::greater<>());
         }
         double b = c.constB + c.topB + extraUB(c, XbbNode{}, member);
@@ -1029,11 +1066,13 @@ private:
         double M = fixedLeader ? nd.m : std::max(nd.m, rem.skills[0]);
         if (model.lowerBoundScoreUp > 0 && 0.8 * M + 0.2 * Sub < model.lowerBoundScoreUp) return -1e300;
         double sk5[5];
+        double X = M;  // 全队最高技能的上界；队长固定时可能高于 M
         if (!model.multi) {
             int q = 0;
             for (int i = 0; i < nd.k; ++i) sk5[q++] = nd.sk[i];
             for (int i = 0; i < r; ++i) sk5[q++] = rem.skills[i];
-            while (q < 5) sk5[q++] = M;
+            for (int i = 0; i < q; ++i) X = std::max(X, sk5[i]);
+            while (q < 5) sk5[q++] = X;  // 填充位按最高技能估计：平均顺序下它必须不低于成员均值
             std::sort(sk5, sk5 + 5, std::greater<>());
         }
         double box = model.value(Pub, M, Sub, sk5, Bub);
@@ -1043,12 +1082,12 @@ private:
             if (model.target != RecommendTarget::Bonus && model.target != RecommendTarget::Power) return box;
             double ls2 = scoreModel.liveScore(Pub, M, Sub, sk5);
             double W2 = c.w2P * nd.p + c.w2S * nd.s + c.w2B * nd.b + rem.w2 + c.w2B * xb;
-            double sc = scoreModel.cut(W2, c.w2P, c.w2S, c.w2B, Pub, M, Sub, Bub, ls2);
+            double sc = scoreModel.cut(W2, c.w2P, c.w2S, c.w2B, Pub, M, X, Sub, Bub, ls2);
             double prim = model.target == RecommendTarget::Bonus ? Bub : std::min(Pub, model.pCap);
             return std::min(box, (prim + sc / SCORE_MAX) * (1 + 1e-12) + 1e-9);
         }
         double ls = model.target == RecommendTarget::Mysekai ? 0 : model.liveScore(Pub, M, Sub, sk5);
-        double cut = model.cut(nd.w + rem.w + c.wB * xb, c.wP, c.wS, c.wB, Pub, M, Sub, Bub, ls);
+        double cut = model.cut(nd.w + rem.w + c.wB * xb, c.wP, c.wS, c.wB, Pub, M, X, Sub, Bub, ls);
         return std::min(box, cut);
     }
 
@@ -1149,8 +1188,9 @@ private:
         double sk5[5];
         if (!model.multi) {
             int q = 0;
-            for (int i = 0; i < nv; ++i) sk5[q++] = vals[i];
-            while (q < 5) sk5[q++] = leafM;
+            double X = leafM;
+            for (int i = 0; i < nv; ++i) X = std::max(X, sk5[q++] = vals[i]);
+            while (q < 5) sk5[q++] = X;
             std::sort(sk5, sk5 + 5, std::greater<>());
         }
         if (model.lowerBoundScoreUp > 0 && 0.8 * leafM + 0.2 * leafS < model.lowerBoundScoreUp) return -1e300;

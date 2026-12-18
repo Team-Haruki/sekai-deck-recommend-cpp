@@ -161,6 +161,99 @@ class XbbConstraintTests(EngineRobustnessBase):
         self.assertLess(len(decks), options.limit)
 
 
+class XbbSkillSlotBoundTests(EngineRobustnessBase):
+    """A short list must be the head of the full list.
+
+    With `limit` above the number of decks XBB never prunes, so the full list is exact
+    whatever the bounds are. Up to v0.6.2 these requests returned a worse deck for a
+    small `limit`, because a bound assumed which skill could fill which slot:
+
+    - solo/auto with a fixed leader: the highest-rate slot can hold a skill above the leader's;
+    - solo with a repeated index in `specific_skill_order`: one card fills several slots;
+    - multi with `specific_skill_order` and a teammate score-up: the player's own skill can
+      fill more than one slot.
+    """
+
+    SPIKE = [0.02, 0.02, 0.02, 0.02, 0.12, 0.05]
+    # name: ({card_id: (character_id, power, score_up)}, skill rates, options)
+    CASES = {
+        "solo best order, fixed leader": (
+            {1: (1, 60000, 70), 2: (2, 60000, 70), 3: (3, 60000, 70), 4: (4, 60000, 70), 5: (5, 60000, 70), 6: (5, 48000, 150)},
+            SPIKE,
+            {"live_type": "solo", "skill_order_choose_strategy": "max", "fixed_characters": [1]},
+        ),
+        "solo average order, fixed leader": (
+            {1: (1, 42000, 60), 2: (2, 51000, 160), 3: (3, 45000, 150), 4: (4, 64998, 150), 5: (5, 66999, 80), 6: (6, 48000, 120)},
+            [0.02, 0.04, 0.02, 0.15, 0.04, 0.02],
+            {"live_type": "solo", "skill_order_choose_strategy": "average", "fixed_characters": [1]},
+        ),
+        "auto best order, fixed leader, four members": (
+            {1: (1, 46998, 60), 2: (2, 58998, 100), 3: (3, 45000, 150), 4: (4, 42999, 150), 5: (5, 60000, 80), 6: (6, 64998, 60), 7: (1, 46998, 80)},
+            [0.02, 0.03, 0.04, 0.2, 0.04, 0.04],
+            {"live_type": "auto", "skill_order_choose_strategy": "max", "fixed_characters": [1], "member": 4},
+        ),
+        "solo specific order with a repeated index": (
+            {1: (1, 51000, 100), 2: (2, 43998, 70), 3: (3, 61998, 60), 4: (4, 42000, 70), 5: (5, 46998, 160), 6: (6, 55998, 70), 7: (1, 51999, 150)},
+            [0.02, 0.2, 0.03, 0.03, 0.03, 0.03],
+            {"live_type": "solo", "skill_order_choose_strategy": "specific", "specific_skill_order": [3, 0, 3, 1, 0]},
+        ),
+        "multi specific order, teammate score up": (
+            {1: (1, 43998, 100), 2: (2, 60000, 60), 3: (3, 42000, 160), 4: (4, 57000, 60), 5: (5, 51000, 120), 6: (6, 40998, 120), 7: (1, 45999, 60), 8: (2, 42000, 100)},
+            [0.03, 0.02, 0.02, 0.02, 0.1, 0.03],
+            {"live_type": "multi", "skill_order_choose_strategy": "specific", "specific_skill_order": [0, 0, 0, 2, 0], "multi_live_teammate_score_up": 10},
+        ),
+    }
+
+    def engine_for(self, cards, rates):
+        data = pinned_marathon_master_data()
+        master_cards, skills = [], {}
+        for card_id, (character_id, power, score_up) in cards.items():
+            card = wl3_test_card(card_id, character_id)
+            card["skillId"] = score_up
+            for parameter in card["cardParameters"]:
+                parameter["power"] = power // 3
+            master_cards.append(card)
+            skills[score_up] = {
+                "id": score_up,
+                "skillEffects": [
+                    {
+                        "id": score_up,
+                        "skillEffectType": "score_up",
+                        "skillEffectDetails": [{"id": score_up, "level": 1, "activateEffectValue": score_up}],
+                    }
+                ],
+            }
+        data["cards"] = json.dumps(master_cards)
+        data["skills"] = json.dumps(list(skills.values()))
+        data["eventCards"] = "[]"
+        data["eventDeckBonuses"] = "[]"
+        metas = json.loads(music_metas())
+        for key in ("skill_score_solo", "skill_score_auto", "skill_score_multi"):
+            metas[0][key] = rates
+        return self.make_engine(data, json.dumps(metas))
+
+    def test_short_list_is_the_head_of_the_full_list(self):
+        for name, (cards, rates, extra) in self.CASES.items():
+            engine = self.engine_for(cards, rates)
+            owned = {card_id: character_id for card_id, (character_id, _, _) in cards.items()}
+
+            def keys(limit, algorithm="xbb"):
+                options = self.options(owned, algorithm=algorithm, limit=limit, **extra)
+                return [(deck.score, deck.live_score) for deck in engine.recommend(options).decks]
+
+            full = keys(100)
+            self.assertGreater(len(full), 1, name)
+            self.assertLess(len(full), 100, name)
+            for limit in (1, 2, 3):
+                with self.subTest(case=name, limit=limit):
+                    self.assertEqual(keys(limit), full[:limit])
+            # A specific order indexes deck positions, and each algorithm arranges the non-leader
+            # cards its own way, so only the other orders are comparable across algorithms.
+            if "specific_skill_order" not in extra:
+                with self.subTest(case=name, algorithm="dfs"):
+                    self.assertEqual(keys(1, "dfs"), full[:1])
+
+
 class CardEnumRangeTests(EngineRobustnessBase):
     """Issues 3/9: character ids, units and attrs index fixed-size arrays in the hot path.
 
