@@ -1,5 +1,5 @@
 [build-system]
-requires = ["scikit-build-core"]
+requires = ["scikit-build-core>=0.11"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -9,6 +9,16 @@ requires-python = ">=3.10"
 
 [tool.scikit-build]
 build-dir = "build/{wheel_tag}"
+# One abi3 wheel per platform serves CPython 3.12 and later. Older and free-threaded
+# interpreters ignore this and get a version-specific wheel. The stable-ABI build needs
+# CMake 3.26.
+wheel.py-api = "cp312"
+cmake.version = ">=3.26"
 
 [tool.scikit-build.cmake.define]
 CMAKE_MSVC_DEBUG_INFORMATION_FORMAT = "Embedded"
+
+[tool.cibuildwheel]
+# Runs on every selected interpreter. An interpreter that the abi3 wheel already covers
+# reuses that wheel and only runs this.
+test-command = "python {project}/scripts/ci/test_wheel.py"

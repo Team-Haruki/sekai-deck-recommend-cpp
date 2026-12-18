@@ -143,6 +143,21 @@ if (EMSCRIPTEN)
         SUFFIX ".js"
     )
 else()
+    # 稳定ABI（abi3）：一个模块可被CPython 3.12及之后的所有版本加载，每个平台只需一个wheel。
+    # scikit-build-core在 wheel.py-api 生效时（CPython 3.12+、非free-threaded）设置
+    # SKBUILD_SABI_COMPONENT；其余解释器和普通cmake构建仍是按版本的模块。
+    # 手动验证可传 -DSEKAI_STABLE_ABI=ON（需要CMake 3.26+和CPython 3.12+的头文件）。
+    option(SEKAI_STABLE_ABI "Build the Python module against the stable ABI (abi3, CPython 3.12+)" OFF)
+    if (SKBUILD_SABI_COMPONENT)
+        set(SEKAI_STABLE_ABI ON)
+    endif()
+    if (SEKAI_STABLE_ABI)
+        set(PYBIND11_FINDPYTHON ON)
+        set(PYBIND11_STABLE_ABI ON)
+        if (SKBUILD_SABI_VERSION)
+            set(PYBIND11_STABLE_ABI_VERSION "${SKBUILD_SABI_VERSION}" CACHE STRING "")
+        endif()
+    endif()
     add_subdirectory(3rdparty/pybind11)
 
     pybind11_add_module(sekai_deck_recommend

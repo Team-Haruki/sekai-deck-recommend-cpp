@@ -34,8 +34,11 @@ jobs:
       version-source: pyproject
       version-extra-paths: npm/haruki-sekai-deck-recommend-cpp/package.json
 
+  # Five wheels per platform: cp310, cp311, one abi3 wheel built by cp312 for CPython 3.12
+  # and later, and the free-threaded cp314t and cp315t. cp313, cp314 and cp315 build nothing:
+  # cibuildwheel installs the abi3 wheel on each and runs the binding tests (pyproject.toml).
   wheels:
-    name: Wheels ${{ matrix.p.label }} (${{ matrix.py }})
+    name: Wheels ${{ matrix.p.label }}
     needs: gate
     runs-on: ${{ matrix.p.os }}
     timeout-minutes: 45
@@ -50,8 +53,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # interpreters split into groups so the 8 serial Windows builds (about 20 min) run in parallel
-        py: ["cp310 cp311 cp312", "cp313 cp314 cp314t", "cp315 cp315t"]
+        # one job per platform: five builds are short enough in series, and macOS runners are scarce
+        py: ["cp310 cp311 cp312 cp313 cp314 cp315 cp314t cp315t"]
         p:
           - { label: linux-x64-many, os: ubuntu-latest, plat: "manylinux_x86_64" }
           - { label: linux-x64-musl, os: ubuntu-latest, plat: "musllinux_x86_64" }
@@ -78,6 +81,12 @@ jobs:
           echo "CIBW_BUILD=${build# }" >> "$GITHUB_ENV"
       - name: cibuildwheel
         run: uvx --no-build cibuildwheel==4.2.0 --output-dir wheelhouse
+      - name: Check the wheel set
+        shell: bash
+        run: |
+          ls wheelhouse
+          [ "$(ls wheelhouse/*.whl | wc -l)" -eq 5 ]
+          [ "$(ls wheelhouse/*-cp312-abi3-*.whl | wc -l)" -eq 1 ]
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-wheels-${{ matrix.p.label }}-${{ strategy.job-index }}
