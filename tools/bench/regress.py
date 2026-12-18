@@ -131,6 +131,8 @@ def scenarios():
         s['xbb-finale-free-leader'] = dict(live_type='multi', event_id=finale_event, algorithm='xbb', target='score')
         s['xbb-finale-power'] = dict(live_type='multi', event_id=finale_event, algorithm='xbb', target='power')
         s['xbb-finale-forced-leader'] = dict(live_type='multi', event_id=finale_event, algorithm='xbb', target='score', forcedLeaderCharacterId=17)
+        # No forced leader: the first fixed character leads.
+        s['xbb-finale-fixed-leader'] = dict(live_type='multi', event_id=finale_event, algorithm='xbb', target='score', fixed_characters=[5, 9])
     return s
 
 
