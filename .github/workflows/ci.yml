@@ -18,8 +18,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # No template drives cibuildwheel (scikit-build-core + pybind11, not maturin): one
-  # interpreter per OS proves the native module still builds everywhere.
+  # No template drives cibuildwheel (scikit-build-core + pybind11, not maturin). Per OS:
+  # cp312 builds the abi3 wheel, cp314 only installs and tests that same wheel, and cp314t
+  # builds the version-specific kind. Each one runs the binding tests (pyproject.toml).
   wheels:
     name: Wheel ${{ matrix.p.label }}
     runs-on: ${{ matrix.p.os }}
@@ -33,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        py: ["cp313"] # one interpreter per OS on every CI run; the full set builds on tags
+        py: ["cp312 cp314 cp314t"] # the full set builds on tags
         p:
           - { label: linux-x64, os: ubuntu-latest, plat: "manylinux_x86_64" }
           - { label: windows-x64, os: windows-latest, plat: "win_amd64" }

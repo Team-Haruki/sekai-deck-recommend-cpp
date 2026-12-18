@@ -37,6 +37,9 @@ change live automation behavior downstream.
 - `src/master-data/`: masterdata model structs.
 - `3rdparty/yyjson/`: vendored yyjson dependency for masterdata, music metas,
   userdata parsing, and wasm JSON-in / JSON-out binding payloads.
+- `3rdparty/pybind11/`: pybind11 submodule for the Python binding. It is pinned to
+  a development commit, not a release (see "pybind11 pin" under Packaging And
+  Release).
 - `src/sekai_deck_recommend.cpp` and `src/sekai_deck_recommend.pyi`: Python
   binding surface; `src/sekai_deck_recommend_wasm.cpp`: wasm binding (see
   Bindings below).
@@ -136,9 +139,11 @@ repository.
   stay in the thin callers with a comment saying why. Reuse the templates first;
   customize only when they genuinely cannot meet a need, and fix template bugs
   upstream (new `v1.x.y` tag) instead of working around them here.
-- `ci.yml` (`CI`, `master` pushes, PRs to `master`, manual dispatch): one cp313
-  wheel per OS (linux x64 manylinux, Windows x64 with clang-cl + Ninja, macOS
-  arm64), the WebAssembly build + `npm pack` (`scripts/ci/build-npm.sh`, emsdk
+- `ci.yml` (`CI`, `master` pushes, PRs to `master`, manual dispatch): wheels per
+  OS (linux x64 manylinux, Windows x64 with clang-cl + Ninja, macOS arm64) for
+  cp312 (builds the abi3 wheel), cp314 (installs and tests that same wheel) and
+  cp314t (version-specific build), each running `scripts/ci/test_wheel.py`, the
+  WebAssembly build + `npm pack` (`scripts/ci/build-npm.sh`, emsdk
   pinned), the coverage build (`scripts/ci/coverage.sh`: instrumented native
   module, unittest, gcovr) feeding `Sonar`, ASan+UBSan and TSan runs
   (`sanitizers`), 60 s libFuzzer smoke per harness (`fuzz`), a non-blocking
@@ -148,9 +153,9 @@ repository.
   `npm/haruki-sekai-deck-recommend-cpp/package.json` in a PR → merge and wait for
   `CI OK` on `master` → push the tag `v<version>`. `release-gate` refuses a tag that
   differs from either file and waits for `CI OK` on the tagged commit. The run builds
-  all wheels (cp310–cp315t on linux x64/arm64 manylinux and musllinux, Windows x64,
-  macOS arm64; interpreters split into three parallel groups; musllinux legs may
-  fail without blocking the release, as before), the sdist and the npm wasm package.
+  five wheels per platform (linux x64/arm64 manylinux and musllinux, Windows x64,
+  macOS arm64; one job each; musllinux legs may fail without blocking the release, as
+  before), the sdist and the npm wasm package. See "Wheel set" below.
   Only after every build is done does it create the GitHub Release (all artifacts +
   `SHA256SUMS-<tag>.txt`) and publish to PyPI and npm. Manual dispatch is a dry run
   that builds everything and publishes nothing.
@@ -160,6 +165,59 @@ repository.
   workflow file `release.yml`.
 - The GitHub Release carries both PyPI artifacts and the npm tarball; PyPI
   publishing downloads only the `release-wheels-*` and `release-sdist` artifacts.
+
+### Wheel set
+
+A release has 30 wheels, five per platform:
+
+| Wheel tag | Serves | Built by |
+|-----------|--------|----------|
+| `cp310-cp310`, `cp311-cp311` | CPython 3.10 and 3.11 | their own interpreter |
+| `cp312-abi3` | CPython 3.12 and every later version with the GIL | cp312 |
+| `cp314-cp314t`, `cp315-cp315t` | free-threaded CPython 3.14 and 3.15 | their own interpreter |
+
+- `wheel.py-api = "cp312"` in `pyproject.toml` selects the abi3 tag. scikit-build-core
+  applies it only on CPython 3.12+ with the GIL and then sets `SKBUILD_SABI_COMPONENT`,
+  which `CMakeLists.txt` turns into pybind11's `STABLE_ABI` build. Other interpreters
+  and plain `cmake` builds produce the version-specific module as before
+  (`-DSEKAI_STABLE_ABI=ON` forces the stable-ABI build for a local check).
+- Build the abi3 wheel with CPython 3.12, the version it targets. CMake on CPython
+  3.15+ names the module `.abi3-<platform>.so`, which 3.12–3.14 do not load.
+- cp313, cp314 and cp315 stay in the release's interpreter list although they build
+  nothing: cibuildwheel installs the abi3 wheel on each of them and runs
+  `scripts/ci/test_wheel.py`, which checks the wheel tag and runs the binding tests.
+  A new CPython version needs no new wheel; add it to that list so it is tested.
+- pybind11's stable ABI starts at CPython 3.12, so 3.10 and 3.11 keep their own
+  wheels until support for them is dropped. Free-threaded CPython has no `abi3`;
+  its stable ABI (`abi3t`) starts at 3.15 and is not used here yet.
+- The stable ABI does not affect the wasm package or callers that compile `src/`
+  directly, such as deck-service.
+
+### pybind11 pin
+
+`3rdparty/pybind11` is pinned to the development commit `d817898e` (2026-12-17,
+version `3.2.0a0`). Stable-ABI support was merged into pybind11's `master` on
+2026-11-12 ([pybind/pybind11#6198](https://github.com/pybind/pybind11/pull/6198)) and
+is not in a release yet: the newest release, `v3.1.0`, does not compile under
+`Py_LIMITED_API`. The binding code needed no change, and the same abi3 module passed
+the binding tests on CPython 3.12, 3.13 and 3.14.
+
+Whenever you update a dependency, touch the packaging, or prepare a release, check
+whether pybind11 has published a release with stable-ABI support, and move the
+submodule to it in the same change if so:
+
+```bash
+gh release list -R pybind/pybind11 -L 5
+# A release newer than v3.1.0 whose changelog lists the stable ABI (abi3) qualifies.
+git -C 3rdparty/pybind11 fetch --tags origin
+git -C 3rdparty/pybind11 checkout <tag>
+git add 3rdparty/pybind11
+```
+
+Then rebuild, run the binding tests, let CI build and test the wheels, and replace
+this section with a one-line note of the release in use. Until then, do not move the
+pin to another development commit without a reason (a fix this project needs), and
+rerun the same checks if you do.
 
 ### Release notes
 
