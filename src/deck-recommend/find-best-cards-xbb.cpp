@@ -98,8 +98,10 @@ struct XbbModel {
             if (order == LiveSkillOrder::specific) {
                 std::vector<char> seen(member, 0);
                 bool permutation = int(specific.size()) == member;
-                for (int idx : specific)
-                    if (idx < 0 || idx >= member || seen[idx]++) permutation = false;
+                for (int idx : specific) {
+                    if (idx < 0 || idx >= member || seen[idx]) permutation = false;
+                    else seen[idx] = 1;
+                }
                 if (!permutation) {
                     // sum_k s_spec(k) r_k + lead*r5 <= X*sum5 + M*r5 = M*(sum5 + r5) + (X - M)*sum5
                     soloAnySlot = true;
