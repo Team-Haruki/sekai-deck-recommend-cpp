@@ -395,5 +395,62 @@ class AreaItemMultiUnitTests(unittest.TestCase):
         self.assertNotIn(MULTI_ITEM, items)
 
 
+class OversizedBonusRateTests(unittest.TestCase):
+    """A rate that overflows float must give a readable error, not an undefined float-to-int conversion."""
+
+    def recommend(self, region, rate, character_rank_rate=0.0):
+        data = master_data()
+        levels = json.loads(data["areaItemLevels"])
+        for row in levels:
+            if row["areaItemId"] == LIGHT_SOUND_ITEM and row["level"] == 1:
+                for i in (1, 2, 3):
+                    row[f"power{i}BonusRate"] = rate
+                    row[f"power{i}AllMatchBonusRate"] = rate
+        data["areaItemLevels"] = json.dumps(levels)
+        ranks = json.loads(data["characterRanks"])
+        for rank in ranks:
+            rank.update({f"power{i}BonusRate": character_rank_rate for i in (1, 2, 3)})
+        data["characterRanks"] = json.dumps(ranks)
+        engine = binding.SekaiDeckRecommend()
+        engine.update_masterdata_from_strings(data, region)
+        engine.update_musicmetas_from_string(MUSIC_METAS, region)
+        options = {
+            "region": region,
+            "user_data_str": user_data({LIGHT_SOUND_ITEM: 1}),
+            "live_type": "multi",
+            "music_id": 1,
+            "music_diff": "expert",
+            "target": "power",
+            "algorithm": "dfs",
+            "limit": 1,
+            "member": 4,
+            "fixed_cards": LIGHT_SOUND_DECK,
+        }
+        return engine.recommend(binding.DeckRecommendOptions.from_dict(options)).decks[0]
+
+    def test_oversized_area_item_rate_is_rejected(self):
+        # JP floors per stat in floating point; TW sums integer basis points. Both paths convert to int.
+        for region in ("jp", "tw"):
+            for rate in (1e39, -1e39, 1e300):
+                with self.subTest(region=region, rate=rate):
+                    with self.assertRaisesRegex(Exception, "power is out of range"):
+                        self.recommend(region, rate)
+
+    def test_oversized_character_rank_rate_is_rejected(self):
+        for region in ("jp", "tw"):
+            with self.subTest(region=region):
+                with self.assertRaisesRegex(Exception, "power is out of range"):
+                    self.recommend(region, 10, character_rank_rate=1e39)
+
+    def test_ordinary_rates_are_unchanged(self):
+        # 10 % and 2.5 % of three 30,000 stats on each of the four cards. JP floors
+        # float(2.5) * 0.01f * 30000f = 749.99994 per stat; TW rounds basis points.
+        for region, character_bonus in (("jp", 3 * 749), ("tw", 3 * 750)):
+            with self.subTest(region=region):
+                deck = self.recommend(region, 10, character_rank_rate=2.5)
+                self.assertEqual(deck.area_item_bonus_power, 4 * 9000)
+                self.assertEqual(deck.character_bonus_power, 4 * character_bonus)
+
+
 if __name__ == "__main__":
     unittest.main()
