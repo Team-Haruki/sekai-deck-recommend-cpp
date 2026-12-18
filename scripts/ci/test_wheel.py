@@ -3,10 +3,9 @@
 cibuildwheel runs this in a fresh environment for every interpreter it builds or tests.
 """
 import importlib.metadata
-import os
-import subprocess
 import sys
 import sysconfig
+import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -33,12 +32,15 @@ def main():
     if has_abi3 != expect_abi3:
         raise SystemExit(f"expected {'an abi3' if expect_abi3 else 'a version-specific'} wheel, found {tags}")
 
+    # Import through the package, not from its directory: on Windows the wheel carries its
+    # runtime DLLs in a sibling directory that only the package's __init__ makes loadable.
+    # The tests import the bare module name, so register the loaded extension under it.
     import sekai_deck_recommend_cpp
 
-    env = dict(os.environ, SEKAI_BINDING_DIR=str(Path(sekai_deck_recommend_cpp.__file__).parent))
-    command = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_binding*.py"]
-    raise SystemExit(subprocess.run(command, cwd=REPO_ROOT, env=env).returncode)
-
+    sys.modules["sekai_deck_recommend"] = sekai_deck_recommend_cpp.sekai_deck_recommend
+    tests = unittest.defaultTestLoader.discover(str(REPO_ROOT / "tests"), pattern="test_binding*.py")
+    result = unittest.TextTestRunner().run(tests)
+    raise SystemExit(0 if result.wasSuccessful() and result.testsRun else 1)
 
 if __name__ == "__main__":
     main()

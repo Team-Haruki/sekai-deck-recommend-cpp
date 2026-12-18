@@ -84,9 +84,12 @@ jobs:
       - name: Check the wheel set
         shell: bash
         run: |
-          ls wheelhouse
-          [ "$(ls wheelhouse/*.whl | wc -l)" -eq 5 ]
-          [ "$(ls wheelhouse/*-cp312-abi3-*.whl | wc -l)" -eq 1 ]
+          shopt -s nullglob
+          all=(wheelhouse/*.whl)
+          abi3=(wheelhouse/*-cp312-abi3-*.whl)
+          printf '%s\n' "${all[@]}"
+          [ "${#all[@]}" -eq 5 ]
+          [ "${#abi3[@]}" -eq 1 ]
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-wheels-${{ matrix.p.label }}-${{ strategy.job-index }}
