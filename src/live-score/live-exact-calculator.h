@@ -32,13 +32,18 @@ class LiveExactCalculator {
         const std::vector<MusicNoteBase>& musicSkills
     ) const;
 
-    IngameEffectDetail getFeverDetail(const MusicScore& musicScore) const;
+    std::optional<IngameEffectDetail> getFeverDetail(const MusicScore& musicScore) const;
 
 public:
     LiveExactCalculator(const DataProvider& dataProvider) : dataProvider(dataProvider) {}
 
     /**
-     * Calculate note-level score for a parsed chart.
+     * Calculate the all-PERFECT score of a parsed chart note by note, as the game does.
+     *
+     * skills[i] is the score-up percentage of the i-th skill event (100 = +100%). Overlapping
+     * skills add up; Fever multiplies the finished note score by 1.5. In multi live an entry is
+     * the aggregate rate of one activation (leader plus 20% of each other member).
+     * Without playLevel the level factor 1 + (playLevel - 5) * 0.005 is left at 1.
      */
     LiveExactDetail calculate(
         int power,
@@ -46,7 +51,8 @@ public:
         int liveType,
         const MusicScore& musicScore,
         int multiSumPower = 0,
-        const std::optional<MusicScore>& feverMusicScore = std::nullopt
+        const std::optional<MusicScore>& feverMusicScore = std::nullopt,
+        const std::optional<int>& playLevel = std::nullopt
     );
 };
 

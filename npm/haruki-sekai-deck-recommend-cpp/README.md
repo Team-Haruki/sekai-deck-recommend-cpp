@@ -64,6 +64,26 @@ and `recommendBatch`. Passing `user_data` inline remains supported. Recreate
 the snapshot after reloading master data for its region; disposing the engine
 also disposes its remaining snapshots.
 
+`calculateExactLive` scores a parsed chart note by note as an all-PERFECT play:
+
+```ts
+const detail = engine.calculateExactLive({
+  region: "jp",
+  live_type: "solo",
+  power: 300000,
+  skills: [120, 100, 100, 100, 100, 120],
+  music_score: musicScore,
+  play_level: 30,
+})
+```
+
+`skills` are score-up percentages, one per skill event in chart order
+(100 = +100%); overlapping skills add up. In multi live each entry is the
+aggregate rate of one activation: the leader's rate plus 20% of each other
+member's. Pass the chart's `play_level`: without it the level factor
+`1 + (play_level - 5) * 0.005` stays 1, which is lower than the game's score for
+a chart above level 5.
+
 Run recommendation calls in a Web Worker for production UI usage. Master data can
 be tens of MiB after JSON encoding, and long-running algorithms should not block
 the main thread.

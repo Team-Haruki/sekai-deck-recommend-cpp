@@ -545,12 +545,39 @@ class SekaiDeckRecommend:
         music_score_json: str,
         multi_sum_power: int = 0,
         fever_music_score_json: Optional[str] = None,
+        play_level: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
-        Calculate note-level exact live score from a parsed music score JSON.
-        Master data for ingameNotes and ingameCombos must be loaded for the region.
-        power must be in [1, 10000000], skills must be finite, and each music
-        score JSON is limited to 64 MiB.
+        Calculate the all-PERFECT live score note by note from a parsed music score JSON,
+        with the game's formula and float32 rounding.
+        Every live type is scored as an all-PERFECT play, including "auto" and "challenge_auto".
+        Args:
+            region (str): Region whose ingameNotes and ingameCombos master data is loaded.
+            power (int): The player's total power, in [1, 10000000].
+            skills (List[float]): Score-up percentage of each skill event in chart order
+                (100 = +100%); must be finite. A skill is active in [start, start + 5) seconds,
+                checked 8 ms after a note's time because the game settles a note on the next
+                frame. Overlapping skills add up, and entries beyond the chart's skill events
+                are ignored. In multi live each entry is the aggregate rate of one activation:
+                the leader's rate plus 20% of each other member's.
+            live_type (str): Any live type except "mysekai". "multi" and "cheerful" add Fever
+                and Praise.
+            music_score_json (str): {"notes": [{"time", "type", "longId"}], "skills": [{"time"}],
+                "fevers": [{"time"}]}, at most 64 MiB. Times are in seconds, notes are in play
+                order, type is an ingameNotes id, and the latest of fevers is the Fever start.
+            multi_sum_power (int): Total power of the room, used for Praise.
+                If not positive, power * 5 is used.
+            fever_music_score_json (Optional[str]): Chart that sets the Fever window
+                instead of music_score_json.
+            play_level (Optional[int]): Play level of the chart, in [1, 100]. The base score is
+                multiplied by 1 + (play_level - 5) * 0.005; if omitted that factor stays 1, which
+                is lower than the game's score for a chart above level 5.
+        Returns:
+            Dict with total (rounded down note scores plus active_bonus), active_bonus
+            (5 Praises of floor(0.015 * room power) each; 0 outside multi live) and notes, one
+            entry per note: note_coefficient, combo_coefficient, judge_coefficient,
+            effect_bonuses (the active skill percentages, then 50 while Fever is active; skills
+            add up, Fever multiplies the finished note score by 1.5) and score.
         """
         ...
 

@@ -114,6 +114,31 @@ result = sekai_deck_recommend.recommend(options)
 
 For more details of options, please refer the docstring of `sekai_deck_recommend.DeckRecommendOptions`
 
+### Exact live score
+
+`calculate_exact_live` (Python) / `calculateExactLive` (wasm) scores a parsed
+chart note by note as an all-PERFECT play, with the game's formula and float32
+rounding:
+
+```python
+detail = sekai_deck_recommend.calculate_exact_live(
+    "jp", 300000, [120, 100, 100, 100, 100, 120], "solo", music_score_json,
+    play_level=30,
+)
+detail["total"], detail["notes"][0]["score"]
+```
+
+- `skills` are score-up percentages, one per skill event in chart order
+  (100 = +100%). Overlapping skills add up. In multi live each entry is the
+  aggregate rate of one activation: the leader's rate plus 20% of each other
+  member's.
+- `play_level` is the chart's level. The base score is multiplied by
+  `1 + (play_level - 5) * 0.005`; without it the factor stays 1, which is lower
+  than the game's score for a chart above level 5.
+- In multi live, Fever multiplies a note's score by 1.5, and `active_bonus`
+  (Praise) adds five times `floor(0.015 * room power)`. `multi_sum_power` is the
+  room power and defaults to five times `power`.
+
 ### Input limits
 
 Both bindings (Python and wasm) reject invalid input with an exception instead
@@ -124,7 +149,7 @@ of crashing, and share these limits:
 - `limit` in [1, 10000], `ga_options.pop_size` in [1, 1000000],
   `ga_options.parent_size` in [1, pop_size], `target_bonus_list` entries in
   [0, 100000]; floating-point options must be finite
-- `calculate_exact_live` power in [1, 10000000]
+- `calculate_exact_live` power in [1, 10000000], `play_level` in [1, 100]
 - `update_*` / user-data loads are all-or-nothing: a failed load keeps the
   previously loaded data
 
