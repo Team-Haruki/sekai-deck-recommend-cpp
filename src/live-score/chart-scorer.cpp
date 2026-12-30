@@ -157,12 +157,13 @@ void ChartScorer::findMicroPoints(
     for (std::size_t i = 0; i < chart.notes.size(); ++i) {
         const auto& note = chart.notes[i];
         if (slotMasks[i] != 0) continue;
-        auto range = perfectSettleRange(note);
-        if (!range) continue;
+        const auto range = perfectSettleRange(note);
+        if (!range.has_value()) continue;
+        const auto [rangeEarliest, rangeLatest] = *range;
         for (std::size_t k = 0; k < chart.skillTimes.size(); ++k) {
             const double start = static_cast<double>(chart.skillTimes[k]) - note.time;
-            const double earliest = std::max(range->earliest, start);
-            const double latest = std::min(range->latest, start + skillDuration);
+            const double earliest = std::max(rangeEarliest, start);
+            const double latest = std::min(rangeLatest, start + skillDuration);
             // 有效范围不足一帧时，再准也不能保证成功
             if (latest - earliest < frame) continue;
             ChartMicroPoint point{};

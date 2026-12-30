@@ -84,11 +84,14 @@ std::vector<RecommendDeck> BaseDeckRecommend::recommendHighScoreDeck(
         return decks;
     }
 
+    std::vector<int> specificOrder{};
+    if (config.liveSkillOrder == LiveSkillOrder::specific && config.specificSkillOrder.has_value())
+        specificOrder = *config.specificSkillOrder;
     for (auto& deck : decks) {
         SkillScoreUps scoreUps{};
         const int cardCount = static_cast<int>(deck.cards.size());
         for (int i = 0; i < cardCount; ++i) {
-            const int index = config.liveSkillOrder == LiveSkillOrder::specific ? config.specificSkillOrder->at(i) : i;
+            const int index = specificOrder.empty() ? i : specificOrder.at(i);
             scoreUps[i] = deck.cards.at(index).skill.scoreUp;
         }
         scoreUps.back() = deck.cards.front().skill.scoreUp;
