@@ -24,7 +24,7 @@ constexpr std::size_t maxTimelineEntries = 1000000;
 constexpr std::size_t maxFevers = 16;       // 官方谱面只有一次
 
 [[noreturn]] void fail(const std::string& message) {
-    throw std::invalid_argument("Invalid chart: " + message);
+    throw ChartError(ChartError::parseFailed, "Invalid chart: " + message);
 }
 
 bool isDigit(char c) { return c >= '0' && c <= '9'; }

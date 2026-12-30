@@ -115,7 +115,7 @@ private:
 
 /**
  * 解析谱面并按主数据里的歌曲等级计分。
- * 谱面格式错误、主数据没有这首歌、或note数与主数据不符（多半是传错了谱面）时抛std::invalid_argument
+ * 谱面格式错误、主数据没有这首歌、或note数与主数据不符（多半是传错了谱面）时抛ChartError
  * @param autoScoreCoefficient 自动live的判定系数，限时活动期间会高于默认值
  */
 std::shared_ptr<const ChartScorer> loadChartScorer(

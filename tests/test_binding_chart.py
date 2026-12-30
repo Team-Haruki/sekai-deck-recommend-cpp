@@ -280,6 +280,7 @@ class ChartScoreTests(EngineRobustnessBase):
         baseline = self.recommend(music_chart=None)
         self.assertEqual(baseline.score_source, "music_metas")
         self.assertIsNone(baseline.chart_error)
+        self.assertIsNone(baseline.chart_error_code)
         self.assertIsNone(baseline.decks[0].chart_score)
         no_skills = "\n".join(line for line in synthetic_chart().splitlines() if not line.endswith("10: 41"))
         cases = {
@@ -295,11 +296,15 @@ class ChartScoreTests(EngineRobustnessBase):
                 result = self.recommend(music_chart=chart, micro_options={"enabled": True})
                 self.assertEqual(result.score_source, "music_metas")
                 self.assertIn(message, result.chart_error)
+                code = "note_count_mismatch" if message == "does not match" else "parse_failed"
+                self.assertEqual(result.chart_error_code, code)
+                self.assertEqual(result.to_dict()["chart_error_code"], code)
                 self.assertEqual(result.micro_points, [])
                 self.assertEqual(result.decks[0].to_dict(), baseline.decks[0].to_dict())
         self.master_data["musicDifficulties"] = "[]"
         result = self.recommend(self.make_engine(self.master_data))
         self.assertIn("Music difficulty not found", result.chart_error)
+        self.assertEqual(result.chart_error_code, "music_not_found")
 
     def test_invalid_micro_options_are_rejected(self):
         for options in (

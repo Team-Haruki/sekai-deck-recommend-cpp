@@ -494,12 +494,15 @@ class DeckRecommendResult:
             milliseconds (excludes option/user-data parsing and result conversion)
         score_source (str): "chart" if the scores come from music_chart, otherwise "music_metas"
         chart_error (Optional[str]): Why the given music_chart could not be used
+        chart_error_code (Optional[str]): "parse_failed", "music_not_found" (the master data does not
+            have this music difficulty) or "note_count_mismatch"; None without chart_error
         micro_points (List[MicroPoint]): Micro points of the chart when micro-timing is enabled
     """
     decks: List[RecommendDeck]
     cost_ms: float
     score_source: str
     chart_error: Optional[str]
+    chart_error_code: Optional[str]
     micro_points: List[MicroPoint]
 
     def to_dict(self) -> Dict[str, Any]:

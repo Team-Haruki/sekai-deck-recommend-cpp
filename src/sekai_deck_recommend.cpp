@@ -954,6 +954,7 @@ struct PyDeckRecommendResult {
     std::string score_source = "music_metas";
     // 传入的谱面无法使用的原因
     std::optional<std::string> chart_error;
+    std::optional<std::string> chart_error_code;
     std::vector<PyMicroPoint> micro_points;
 
     py::dict to_dict() const {
@@ -966,6 +967,7 @@ struct PyDeckRecommendResult {
         result["cost_ms"] = cost_ms;
         result["score_source"] = score_source;
         result["chart_error"] = chart_error;
+        result["chart_error_code"] = chart_error_code;
         py::list micro_point_list;
         for (const auto& point : micro_points)
             micro_point_list.append(point.to_dict());
@@ -985,6 +987,8 @@ struct PyDeckRecommendResult {
             result.score_source = dict["score_source"].cast<std::string>();
         if (dict.contains("chart_error"))
             result.chart_error = dict["chart_error"].cast<std::optional<std::string>>();
+        if (dict.contains("chart_error_code"))
+            result.chart_error_code = dict["chart_error_code"].cast<std::optional<std::string>>();
         if (dict.contains("micro_points")) {
             for (const auto& item : dict["micro_points"].cast<py::list>())
                 result.micro_points.push_back(PyMicroPoint::from_dict(item.cast<py::dict>()));
@@ -1117,7 +1121,7 @@ class SekaiDeckRecommend {
         int challengeLiveCharacterId = 0;
         DeckRecommendConfig config = {};
         DataProvider dataProvider = {};
-        std::optional<std::string> chartError = std::nullopt;
+        std::optional<ChartError> chartError = std::nullopt;
     };
 
     struct RegionDataSnapshot {
@@ -1639,8 +1643,8 @@ class SekaiDeckRecommend {
                         *options.dataProvider.masterData, config.musicId, config.musicDiff,
                         pyoptions.music_chart.value(), micro_timing
                     );
-                } catch (const std::invalid_argument& e) {
-                    options.chartError = e.what();
+                } catch (const ChartError& e) {
+                    options.chartError = e;
                 }
             }
 
@@ -2138,7 +2142,10 @@ public:
 
         auto ret = construct_result_to_py(result);
         ret.cost_ms = costMs;
-        ret.chart_error = options.chartError;
+        if (options.chartError.has_value()) {
+            ret.chart_error = options.chartError->what();
+            ret.chart_error_code = options.chartError->code();
+        }
         const auto& config = options.config;
         if (config.chartScorer) {
             ret.score_source = "chart";
@@ -2434,6 +2441,7 @@ PYBIND11_MODULE(sekai_deck_recommend, m) {
         .def_readwrite("cost_ms", &PyDeckRecommendResult::cost_ms)
         .def_readwrite("score_source", &PyDeckRecommendResult::score_source)
         .def_readwrite("chart_error", &PyDeckRecommendResult::chart_error)
+        .def_readwrite("chart_error_code", &PyDeckRecommendResult::chart_error_code)
         .def_readwrite("micro_points", &PyDeckRecommendResult::micro_points);
 
     py::class_<SekaiDeckRecommend>(m, "SekaiDeckRecommend")

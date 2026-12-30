@@ -3,6 +3,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -27,6 +29,20 @@ namespace ChartNoteCategory {
     constexpr int frictionFlick = 8;
     constexpr int comboTick = 12;
 }
+
+// 谱面无法使用；code是写进结果的固定代码
+class ChartError : public std::invalid_argument {
+public:
+    static constexpr const char* parseFailed = "parse_failed";
+    static constexpr const char* musicNotFound = "music_not_found";
+    static constexpr const char* noteCountMismatch = "note_count_mismatch";
+
+    ChartError(const char* code, const std::string& message) : std::invalid_argument(message), errorCode(code) {}
+    const char* code() const noexcept { return this->errorCode; }
+
+private:
+    const char* errorCode;
+};
 
 struct ChartNote {
     float time = 0;
@@ -54,7 +70,7 @@ constexpr std::size_t MAX_CHART_NOTES = 200000;
 
 /**
  * 解析官方SUS谱面，时刻按客户端的binary32步骤计算。
- * 格式错误、没有可判定的note或没有技能事件时抛std::invalid_argument。
+ * 格式错误、没有可判定的note或没有技能事件时抛ChartError。
  */
 Chart parseSusChart(std::string_view text);
 

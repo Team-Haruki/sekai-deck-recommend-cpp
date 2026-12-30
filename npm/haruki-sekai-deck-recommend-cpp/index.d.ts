@@ -383,6 +383,8 @@ export interface RecommendResult {
   score_source: "music_metas" | "chart"
   /** Why the given music_chart could not be used. */
   chart_error: string | null
+  /** Kind of chart_error; music_not_found means the master data does not have this music difficulty. */
+  chart_error_code: "parse_failed" | "music_not_found" | "note_count_mismatch" | null
   /** Micro points of the chart when micro-timing is enabled. */
   micro_points: MicroPoint[]
 }

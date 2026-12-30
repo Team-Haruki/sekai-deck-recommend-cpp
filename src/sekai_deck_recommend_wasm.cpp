@@ -382,7 +382,7 @@ struct PreparedOptions {
     int challengeLiveCharacterId = 0;
     DeckRecommendConfig config = {};
     DataProvider dataProvider = {};
-    std::optional<std::string> chartError = std::nullopt;
+    std::optional<ChartError> chartError = std::nullopt;
 };
 
 class WasmUserDataHandle {
@@ -804,8 +804,8 @@ PreparedOptions buildOptions(
         try {
             config.chartScorer = loadChartScorer(
                 *out.dataProvider.masterData, config.musicId, config.musicDiff, *chart, microTiming);
-        } catch (const std::invalid_argument& e) {
-            out.chartError = e.what();
+        } catch (const ChartError& e) {
+            out.chartError = e;
         }
     }
 
@@ -1178,7 +1178,7 @@ class WasmSekaiDeckRecommend {
     struct NativeRecommendResult {
         std::vector<RecommendDeck> decks;
         double costMs = 0.0;
-        std::optional<std::string> chartError = std::nullopt;
+        std::optional<ChartError> chartError = std::nullopt;
         std::shared_ptr<const ChartScorer> chartScorer = nullptr;
         bool multi = false;
         bool micro = false;
@@ -1198,7 +1198,14 @@ class WasmSekaiDeckRecommend {
         jsonAddValue(doc, out, "decks", decks);
         jsonAdd(doc, out, "cost_ms", result.costMs);
         jsonAdd(doc, out, "score_source", std::string(result.chartScorer ? "chart" : "music_metas"));
-        jsonAddOptional(doc, out, "chart_error", result.chartError);
+        std::optional<std::string> chartError = std::nullopt;
+        std::optional<std::string> chartErrorCode = std::nullopt;
+        if (result.chartError.has_value()) {
+            chartError = result.chartError->what();
+            chartErrorCode = result.chartError->code();
+        }
+        jsonAddOptional(doc, out, "chart_error", chartError);
+        jsonAddOptional(doc, out, "chart_error_code", chartErrorCode);
         yyjson_mut_val* microPoints = yyjson_mut_arr(doc);
         if (!microPoints) throw std::runtime_error("Failed to allocate micro points JSON array.");
         if (result.chartScorer && result.micro) {

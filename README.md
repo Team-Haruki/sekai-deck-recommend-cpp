@@ -150,7 +150,8 @@ print([point.to_dict() for point in result.micro_points])
   the room owner, whose skill windows (teammates' skills included) open on time; those of
   the other players open later by the network delay.
 - If the chart cannot be used (malformed, or its note count does not match the master
-  data), the music metas are used and `chart_error` tells why.
+  data), the music metas are used and `chart_error` tells why. `chart_error_code` is one of
+  `parse_failed`, `music_not_found` and `note_count_mismatch`.
 - Keep the line endings of the chart file: the game reads the last speed change only from
   CRLF files.
 

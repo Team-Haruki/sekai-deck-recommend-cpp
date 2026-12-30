@@ -99,7 +99,7 @@ void validateMicroTiming(const MicroTimingConfig& timing)
 ChartScorer::ChartScorer(Chart chart, int playLevel, const MicroTimingConfig& timing, double autoScoreCoefficient)
 {
     validateMicroTiming(timing);
-    if (chart.notes.empty()) throw std::invalid_argument("Chart has no notes");
+    if (chart.notes.empty()) throw ChartError(ChartError::parseFailed, "Chart has no notes");
     // 客户端的技能队列只有六个
     if (chart.skillTimes.size() > LIVE_SKILL_SLOT_COUNT) chart.skillTimes.resize(LIVE_SKILL_SLOT_COUNT);
 
@@ -254,10 +254,12 @@ std::shared_ptr<const ChartScorer> loadChartScorer(
         return it.musicId == musicId && it.musicDifficulty == musicDiff;
     });
     if (difficulty == difficulties.end())
-        throw std::invalid_argument("Music difficulty not found in master data for musicId " + std::to_string(musicId));
+        throw ChartError(ChartError::musicNotFound,
+            "Music difficulty not found in master data for musicId " + std::to_string(musicId));
     auto chart = parseSusChart(chartText);
     if (difficulty->totalNoteCount > 0 && chart.notes.size() != static_cast<std::size_t>(difficulty->totalNoteCount))
-        throw std::invalid_argument("Chart does not match the music: it has " + std::to_string(chart.notes.size())
+        throw ChartError(ChartError::noteCountMismatch,
+            "Chart does not match the music: it has " + std::to_string(chart.notes.size())
             + " notes, master data has " + std::to_string(difficulty->totalNoteCount));
     return std::make_shared<const ChartScorer>(std::move(chart), difficulty->playLevel, timing, autoScoreCoefficient);
 }
