@@ -145,6 +145,7 @@ static constexpr int MAX_GA_POP_SIZE = 1000000;
 static constexpr int MAX_TARGET_BONUS = 100000;
 // 综合力/实效上限：避免live分数换算为int时溢出
 static constexpr int MAX_DECK_POWER = 10000000;
+static constexpr int MAX_PLAY_LEVEL = 100;
 static constexpr int MAX_SKILL_SCORE_UP = 1000;
 static constexpr int MAX_SKILL_LIFE_RECOVERY = 10000;
 static constexpr double MAX_BONUS_RATE = 100000.0;
@@ -1894,7 +1895,8 @@ public:
         const std::string& live_type,
         const std::string& music_score_json,
         int multi_sum_power = 0,
-        const std::optional<std::string>& fever_music_score_json = std::nullopt
+        const std::optional<std::string>& fever_music_score_json = std::nullopt,
+        std::optional<int> play_level = std::nullopt
     ) const {
         if (!REGION_ENUM_MAP.count(region))
             throw std::invalid_argument("Invalid region: " + region);
@@ -1907,6 +1909,8 @@ public:
         check_int_range(power, 1, MAX_DECK_POWER, "power");
         for (double skill : skills)
             check_finite(skill, "skill");
+        if (play_level.has_value())
+            check_int_range(*play_level, 1, MAX_PLAY_LEVEL, "play_level");
         check_input_size(music_score_json.size(), MAX_MUSIC_SCORE_BYTES, "music score");
         if (fever_music_score_json.has_value())
             check_input_size(fever_music_score_json->size(), MAX_MUSIC_SCORE_BYTES, "fever music score");
@@ -1929,7 +1933,8 @@ public:
             mapEnum(EnumMap::liveType, live_type),
             musicScore,
             multi_sum_power,
-            feverMusicScore
+            feverMusicScore,
+            play_level
         );
         return live_exact_detail_to_py(detail);
     }
@@ -2221,7 +2226,8 @@ PYBIND11_MODULE(sekai_deck_recommend, m) {
             py::arg("live_type"),
             py::arg("music_score_json"),
             py::arg("multi_sum_power") = 0,
-            py::arg("fever_music_score_json") = py::none()
+            py::arg("fever_music_score_json") = py::none(),
+            py::arg("play_level") = py::none()
         )
         // 释放GIL前先在持有GIL时复制options：否则其他Python线程可在搜索期间改写同一个
         // DeckRecommendOptions对象（数据竞争）。recommend_batch的list参数在转换时已逐项复制

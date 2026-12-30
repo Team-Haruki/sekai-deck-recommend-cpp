@@ -139,6 +139,7 @@ constexpr int MAX_GA_POP_SIZE = 1000000;
 constexpr int MAX_TARGET_BONUS = 100000;
 // 综合力/实效上限：避免live分数换算为int时溢出
 constexpr int MAX_DECK_POWER = 10000000;
+constexpr int MAX_PLAY_LEVEL = 100;
 constexpr int MAX_SKILL_SCORE_UP = 1000;
 constexpr int MAX_SKILL_LIFE_RECOVERY = 10000;
 constexpr double MAX_BONUS_RATE = 100000.0;
@@ -1424,6 +1425,9 @@ public:
         auto skills = jsonOpt<std::vector<double>>(opts, "skills").value_or(std::vector<double>{});
         for (double skill : skills)
             checkFinite(skill, "skill");
+        auto playLevel = jsonOpt<int>(opts, "play_level");
+        if (playLevel)
+            checkIntRange(*playLevel, 1, MAX_PLAY_LEVEL, "play_level");
         std::string musicScoreJson = opts["music_score"].is_string()
             ? opts["music_score"].get<std::string>()
             : dumpJson(opts["music_score"]);
@@ -1452,7 +1456,8 @@ public:
             liveType,
             musicScore,
             jsonOpt<int>(opts, "multi_sum_power").value_or(0),
-            feverMusicScore
+            feverMusicScore,
+            playLevel
         );
         MutableJsonDoc outDoc;
         return dumpMutableJson(liveExactDetailToJson(outDoc.get(), detail));

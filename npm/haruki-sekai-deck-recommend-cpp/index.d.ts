@@ -214,37 +214,63 @@ export interface MusicScoreNoteBase {
 }
 
 export interface MusicScoreNote extends MusicScoreNoteBase {
+  /** An ingameNotes master data id. */
   type: number
   longId?: number
 }
 
+/** Times are in seconds. */
 export interface MusicScore {
+  /** In play order. */
   notes: MusicScoreNote[]
   skills: MusicScoreNoteBase[]
+  /** The latest one is the Fever start. */
   fevers?: MusicScoreNoteBase[]
 }
 
+/** Every live type is scored as an all-PERFECT play, including "auto" and "challenge_auto". */
 export interface ExactLiveOptions {
   region: SekaiRegion
+  /** "multi" and "cheerful" add Fever and Praise. */
   live_type: Exclude<LiveType, "mysekai">
   /** Integer in [1, 10000000]. */
   power: number
+  /**
+   * Score-up percentage of each skill event in chart order (100 = +100%). A skill is active in
+   * [start, start + 5) seconds, checked 8 ms after a note's time because the game settles a note
+   * on the next frame. Overlapping skills add up. In multi live each entry is the aggregate rate
+   * of one activation: the leader's rate plus 20% of each other member's.
+   */
   skills: number[]
   music_score: MusicScore | string
+  /** Total power of the room, used for Praise. Defaults to power * 5. */
   multi_sum_power?: number
+  /** Chart that sets the Fever window instead of music_score. */
   fever_music_score?: MusicScore | string
+  /**
+   * Play level of the chart, an integer in [1, 100]. The base score is multiplied by
+   * 1 + (play_level - 5) * 0.005; if omitted that factor stays 1, which is lower than the
+   * game's score for a chart above level 5.
+   */
+  play_level?: number
 }
 
 export interface ExactLiveNoteDetail {
   note_coefficient: number
   combo_coefficient: number
   judge_coefficient: number
+  /**
+   * The active skill percentages, then 50 while Fever is active. Skills add up; Fever multiplies
+   * the finished note score by 1.5.
+   */
   effect_bonuses: number[]
   score: number
 }
 
 export interface ExactLiveResult {
+  /** Rounded down note scores plus active_bonus. */
   total: number
+  /** Five Praises of floor(0.015 * room power) each; 0 outside multi live. */
   active_bonus: number
   notes: ExactLiveNoteDetail[]
 }

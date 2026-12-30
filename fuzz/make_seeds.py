@@ -238,6 +238,7 @@ def master_data():
         {"id": n, "ingameNoteType": t, "scoreCoefficient": c}
         for n, (t, c) in enumerate((("normal", 10.0), ("critical", 20.0), ("long", 1.0), ("flick", 10.0)), 1)
     ]
+    d["ingameNotes"].append({"id": 9, "ingameNoteType": "long_combo_auto", "scoreCoefficient": 1.0})
     return d
 
 
@@ -322,11 +323,17 @@ def options_seeds():
                         "deck": {"total_power": 250000, "event_bonus_rate": 100, "multi_live_score_up": 1.5,
                                  "cards": [{"card_id": i, "level": 2, "skill_level": 1, "total_power": 50000,
                                             "skill_score_up": 100, "event_bonus_rate": 20} for i in (1, 2, 3, 4, 5)]}},
-        "exact_entry": {"_entry": "exact_live", "live_type": "solo", "power": 250000,
+        "exact_entry": {"_entry": "exact_live", "live_type": "solo", "power": 250000, "play_level": 30,
                         "skills": [100, 80, 60, 40, 20, 100],
                         "music_score": {"notes": [{"time": t / 10.0, "type": 1 + t % 3} for t in range(60)],
                                         "skills": [{"time": t} for t in (1, 2, 3, 4, 5, 6)],
                                         "fevers": [{"time": 2.0}, {"time": 4.0}]}},
+        "exact_multi_entry": {"_entry": "exact_live", "live_type": "multi", "power": 250000,
+                              "multi_sum_power": 1200000, "play_level": 26, "skills": [200, 180.5],
+                              "music_score": {"notes": [{"time": t / 10.0, "type": 9 if t % 3 else 1}
+                                                        for t in range(120)],
+                                              "skills": [{"time": 1}, {"time": 5.5}],
+                                              "fevers": [{"time": 2.0}, {"time": 4.0}]}},
         "area_entry": {"_entry": "area_items", "card_ids": [1, 2, 3, 4, 5],
                        "user_data": user_data()},
         "wl_support_entry": {"_entry": "wl_support", "event_id": WL_EVENT, "world_bloom_character_id": 1,
