@@ -382,6 +382,7 @@ struct PreparedOptions {
     int challengeLiveCharacterId = 0;
     DeckRecommendConfig config = {};
     DataProvider dataProvider = {};
+    std::optional<std::string> chartError = std::nullopt;
 };
 
 class WasmUserDataHandle {
@@ -787,6 +788,27 @@ PreparedOptions buildOptions(
         throw std::invalid_argument("specific_skill_order is required when skill_order_choose_strategy is specific.");
     }
 
+    // 谱面精算与微操
+    MicroTimingConfig microTiming{};
+    if (auto microOptions = jsonOptObject(opts, "micro_options")) {
+        json_view micro = *microOptions;
+        config.microTiming = jsonOpt<bool>(micro, "enabled").value_or(false);
+        if (auto v = jsonOpt<double>(micro, "fps")) microTiming.fps = *v;
+        if (auto v = jsonOpt<double>(micro, "hit_sigma_ms")) microTiming.hitSigmaMs = *v;
+        if (auto v = jsonOpt<double>(micro, "hit_bias_ms")) microTiming.hitBiasMs = *v;
+        microTiming.successRate = jsonOpt<double>(micro, "success_rate");
+        validateMicroTiming(microTiming);
+    }
+    if (auto chart = jsonOpt<std::string>(opts, "music_chart"); chart && config.target != RecommendTarget::Mysekai) {
+        // 谱面用不了时退回歌曲数据的系数，原因写进结果
+        try {
+            config.chartScorer = loadChartScorer(
+                *out.dataProvider.masterData, config.musicId, config.musicDiff, *chart, microTiming);
+        } catch (const std::invalid_argument& e) {
+            out.chartError = e.what();
+        }
+    }
+
     if (auto v = jsonOpt<int>(opts, "timeout_ms")) {
         config.timeout_ms = *v;
         if (config.timeout_ms < 0)
@@ -900,6 +922,42 @@ PreparedOptions buildOptions(
 
 // Engine result → JSON ----------------------------------------------------
 
+template <typename T>
+void jsonAddOptional(yyjson_mut_doc* doc, yyjson_mut_val* obj, const char* key, const std::optional<T>& value) {
+    if (value.has_value()) {
+        jsonAdd(doc, obj, key, *value);
+    } else if (!yyjson_mut_obj_add_null(doc, obj, key)) {
+        throw std::runtime_error(std::string("Failed to add JSON null field: ") + key);
+    }
+}
+
+yyjson_mut_val* chartScoreToJson(yyjson_mut_doc* doc, const std::optional<ChartScoreDetail>& detail) {
+    yyjson_mut_val* j = detail.has_value() ? yyjson_mut_obj(doc) : yyjson_mut_null(doc);
+    if (!j) throw std::runtime_error("Failed to allocate chart score JSON value.");
+    if (!detail.has_value()) return j;
+    jsonAdd(doc, j, "score", detail->score);
+    jsonAdd(doc, j, "score_min", detail->scoreMin);
+    jsonAdd(doc, j, "score_max", detail->scoreMax);
+    jsonAddOptional(doc, j, "micro_score", detail->microScore);
+    jsonAddOptional(doc, j, "micro_score_max", detail->microScoreMax);
+    return j;
+}
+
+yyjson_mut_val* microPointToJson(yyjson_mut_doc* doc, const ChartMicroPoint& point, bool multi) {
+    yyjson_mut_val* j = yyjson_mut_obj(doc);
+    if (!j) throw std::runtime_error("Failed to allocate micro point JSON object.");
+    jsonAdd(doc, j, "time", static_cast<double>(point.time));
+    jsonAdd(doc, j, "note_type", std::string(point.noteType));
+    jsonAdd(doc, j, "critical", point.critical);
+    jsonAdd(doc, j, "skill_index", point.skillSlot);
+    jsonAdd(doc, j, "aim_ms", point.aimMs);
+    jsonAdd(doc, j, "earliest_ms", point.earliestMs);
+    jsonAdd(doc, j, "latest_ms", point.latestMs);
+    jsonAdd(doc, j, "success_rate", point.successRate);
+    jsonAdd(doc, j, "skill_score", multi ? point.skillScoreMulti : point.skillScore);
+    return j;
+}
+
 yyjson_mut_val* deckToJson(yyjson_mut_doc* doc, const RecommendDeck& deck) {
     yyjson_mut_val* j = yyjson_mut_obj(doc);
     if (!j) throw std::runtime_error("Failed to allocate deck JSON object.");
@@ -916,6 +974,7 @@ yyjson_mut_val* deckToJson(yyjson_mut_doc* doc, const RecommendDeck& deck) {
     jsonAdd(doc, j, "event_bonus_rate", deck.eventBonus.value_or(0.0));
     jsonAdd(doc, j, "support_deck_bonus_rate", deck.supportDeckBonus.value_or(0.0));
     jsonAdd(doc, j, "multi_live_score_up", deck.multiLiveScoreUp);
+    jsonAddValue(doc, j, "chart_score", chartScoreToJson(doc, deck.chartScore));
 
     yyjson_mut_val* supportDeckCards = yyjson_mut_arr(doc);
     if (!supportDeckCards) throw std::runtime_error("Failed to allocate support deck cards JSON array.");
@@ -1119,6 +1178,10 @@ class WasmSekaiDeckRecommend {
     struct NativeRecommendResult {
         std::vector<RecommendDeck> decks;
         double costMs = 0.0;
+        std::optional<std::string> chartError = std::nullopt;
+        std::shared_ptr<const ChartScorer> chartScorer = nullptr;
+        bool multi = false;
+        bool micro = false;
     };
 
     yyjson_mut_val* recommendResultToJson(
@@ -1134,6 +1197,15 @@ class WasmSekaiDeckRecommend {
         }
         jsonAddValue(doc, out, "decks", decks);
         jsonAdd(doc, out, "cost_ms", result.costMs);
+        jsonAdd(doc, out, "score_source", std::string(result.chartScorer ? "chart" : "music_metas"));
+        jsonAddOptional(doc, out, "chart_error", result.chartError);
+        yyjson_mut_val* microPoints = yyjson_mut_arr(doc);
+        if (!microPoints) throw std::runtime_error("Failed to allocate micro points JSON array.");
+        if (result.chartScorer && result.micro) {
+            for (const auto& point : result.chartScorer->getMicroPoints())
+                jsonArrayAppend(microPoints, microPointToJson(doc, point, result.multi));
+        }
+        jsonAddValue(doc, out, "micro_points", microPoints);
         return out;
     }
 
@@ -1161,6 +1233,10 @@ class WasmSekaiDeckRecommend {
         }
         result.costMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - searchStart).count();
+        result.chartError = std::move(prepared.chartError);
+        result.chartScorer = prepared.config.chartScorer;
+        result.multi = Enums::LiveType::isMulti(prepared.liveType);
+        result.micro = prepared.config.microTiming && !Enums::LiveType::isAuto(prepared.liveType);
         return result;
     }
 

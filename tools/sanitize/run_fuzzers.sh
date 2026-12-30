@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the libFuzzer harnesses for a fixed time each.
 #   tools/sanitize/run_fuzzers.sh <build-dir> <seconds> [harness...]
-# Harnesses default to all four. Seeds come from fuzz/corpus/<name>; the growing
+# Harnesses default to all five. Seeds come from fuzz/corpus/<name>; the growing
 # corpus lives in <build-dir>/fuzz-corpus/<name> (never commit it) and crash /
 # timeout / OOM inputs land in <build-dir>/fuzz-artifacts/<name>/. Extra libFuzzer
 # flags can be passed in FUZZ_FLAGS (e.g. "-jobs=4 -workers=4").
@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 build="$1"; seconds="$2"; shift 2
 harnesses=("$@")
-[ ${#harnesses[@]} -gt 0 ] || harnesses=(fuzz_userdata fuzz_masterdata fuzz_options fuzz_musicmetas)
+[ ${#harnesses[@]} -gt 0 ] || harnesses=(fuzz_userdata fuzz_masterdata fuzz_options fuzz_musicmetas fuzz_chart)
 export DECK_RL_SEED_CACHE_DISABLE=1
 export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0:abort_on_error=1}"
 export UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1:suppressions=$PWD/tools/sanitize/ubsan.supp}"

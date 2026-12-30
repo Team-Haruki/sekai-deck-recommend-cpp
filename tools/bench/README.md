@@ -144,15 +144,16 @@ UBSan 在构建里保持可恢复，运行时以 `halt_on_error=1` 当崩溃处�
 LLVM=$(brew --prefix llvm)
 cmake -S . -B build/sec-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DCMAKE_C_COMPILER=$LLVM/bin/clang -DCMAKE_CXX_COMPILER=$LLVM/bin/clang++ -DSEKAI_FUZZ=ON
-cmake --build build/sec-fuzz --target fuzz_userdata fuzz_masterdata fuzz_options fuzz_musicmetas
+cmake --build build/sec-fuzz --target fuzz_userdata fuzz_masterdata fuzz_options fuzz_musicmetas fuzz_chart
 tools/sanitize/run_fuzzers.sh build/sec-fuzz 300            # 每个 harness 300 秒
 build/sec-fuzz/fuzz/fuzz_options <崩溃输入>                   # 复现
 ```
 
-- 四个 harness：`fuzz_userdata`（userdata JSON）、`fuzz_masterdata`（首字节选文件、
+- 五个 harness：`fuzz_userdata`（userdata JSON）、`fuzz_masterdata`（首字节选文件、
   其余为该文件内容）、`fuzz_options`（options JSON → 绑定校验 → 推荐，`_entry` 字段
-  选 music / exact_live / area_items / wl_support / batch 入口）、`fuzz_musicmetas`。
-  解析成功后都会跑一次小卡池推荐，让数据流进计算器。
+  选 music / exact_live / area_items / wl_support / batch 入口）、`fuzz_musicmetas`，
+  解析成功后都会跑一次小卡池推荐，让数据流进计算器；`fuzz_chart`（首字节选帧率与抖动、
+  其余为 SUS 谱面）只走谱面解析和计分。
 - 种子与基础数据全部是 `fuzz/make_seeds.py` 生成的**合成数据**（`fuzz/data`、
   `fuzz/corpus`），改结构后重跑该脚本。**绝不能**把真实 masterdata / music metas /
   用户 suite 放进 `fuzz/`；运行中增长的语料在 `<build>/fuzz-corpus/`，不要提交。

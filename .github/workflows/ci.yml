@@ -150,7 +150,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        harness: [fuzz_userdata, fuzz_masterdata, fuzz_options, fuzz_musicmetas]
+        harness: [fuzz_userdata, fuzz_masterdata, fuzz_options, fuzz_musicmetas, fuzz_chart]
     env:
       FUZZ_SECONDS: "60"
     steps:

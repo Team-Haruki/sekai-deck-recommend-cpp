@@ -4,6 +4,7 @@
 #include "deck-recommend/deck-result-update.h"
 #include "deck-information/deck-calculator.h"
 #include "card-information/card-calculator.h"
+#include "live-score/chart-scorer.h"
 #include "live-score/live-calculator.h"
 #include "area-item-information/area-item-service.h"
 #include <algorithm>
@@ -95,6 +96,11 @@ struct DeckRecommendConfig {
     LiveSkillOrder liveSkillOrder = LiveSkillOrder::best;
     // 指定技能顺序，从0开始（只在liveSkillOrder为specific时有效）
     std::optional<std::vector<int>> specificSkillOrder = std::nullopt;
+
+    // 谱面计分：指定后分数系数由谱面算出，不再用歌曲数据里的（Mysekai目标无效）
+    std::shared_ptr<const ChartScorer> chartScorer = nullptr;
+    // 是否把微操的期望收益计入分数（需要chartScorer，自动live无效）
+    bool microTiming = false;
 
     // 模拟退火参数
     int saRunCount = 20; // 运行次数
@@ -213,6 +219,9 @@ inline std::optional<int> resolveLeaderCharacterId(
 }
   
 
+// 由live分数换算活动PT；为空时目标就是live分数
+using LiveScoreToPoint = std::function<int(const DeckDetail&, double eventRate, int liveScore)>;
+
 class BaseDeckRecommend {
 
     DataProvider dataProvider;
@@ -238,6 +247,16 @@ class BaseDeckRecommend {
         const std::vector<CardDetail>& fixedCards,
         const DfsScoreUpperBoundContext* scoreUpperBoundContext,
         const DfsSearchContext& searchContext
+    );
+
+    // 组卡搜索；musicMeta为搜索使用的分数系数
+    std::vector<RecommendDeck> searchHighScoreDeck(
+        const std::vector<UserCard>& userCards,
+        const ScoreFunction& scoreFunc,
+        const DeckRecommendConfig& config,
+        int liveType,
+        const EventConfig& eventConfig,
+        const MusicMeta& musicMeta
     );
 
 public:
@@ -446,13 +465,15 @@ public:
      * @param eventUnit 箱活的团队（用于把卡过滤到只剩该团队）
      * @param specialCharacterId 指定角色ID（如果要计算世界开花活动PT的话）
      * @param isChallengeLive 是否挑战Live（人员可重复）
+     * @param liveScoreToPoint 由live分数换算活动PT，用于谱面精算后重新排序
      */
     std::vector<RecommendDeck> recommendHighScoreDeck(
         const std::vector<UserCard>& userCards,
         ScoreFunction scoreFunc,
         const DeckRecommendConfig& config,
         int liveType = 0,
-        const EventConfig& eventConfig = {}
+        const EventConfig& eventConfig = {},
+        const LiveScoreToPoint& liveScoreToPoint = nullptr
     );
 
 };

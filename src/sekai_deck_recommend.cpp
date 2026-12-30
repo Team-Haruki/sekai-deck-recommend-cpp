@@ -433,6 +433,34 @@ struct PyGaOptions {
     }
 };
 
+// python传入的微操参数
+struct PyMicroOptions {
+    std::optional<bool> enabled;
+    std::optional<double> fps;
+    std::optional<double> hit_sigma_ms;
+    std::optional<double> hit_bias_ms;
+    std::optional<double> success_rate;
+
+    py::dict to_dict() const {
+        py::dict result;
+        if (enabled.has_value())        result["enabled"] = enabled.value();
+        if (fps.has_value())            result["fps"] = fps.value();
+        if (hit_sigma_ms.has_value())   result["hit_sigma_ms"] = hit_sigma_ms.value();
+        if (hit_bias_ms.has_value())    result["hit_bias_ms"] = hit_bias_ms.value();
+        if (success_rate.has_value())   result["success_rate"] = success_rate.value();
+        return result;
+    }
+    static PyMicroOptions from_dict(const py::dict& dict) {
+        PyMicroOptions options;
+        if (dict.contains("enabled"))       options.enabled = dict["enabled"].cast<std::optional<bool>>();
+        if (dict.contains("fps"))           options.fps = dict["fps"].cast<std::optional<double>>();
+        if (dict.contains("hit_sigma_ms"))  options.hit_sigma_ms = dict["hit_sigma_ms"].cast<std::optional<double>>();
+        if (dict.contains("hit_bias_ms"))   options.hit_bias_ms = dict["hit_bias_ms"].cast<std::optional<double>>();
+        if (dict.contains("success_rate"))  options.success_rate = dict["success_rate"].cast<std::optional<double>>();
+        return options;
+    }
+};
+
 // python传入的推荐参数
 struct PyDeckRecommendOptions {
     std::optional<std::string> target;
@@ -481,6 +509,8 @@ struct PyDeckRecommendOptions {
     std::optional<double> multi_live_score_up_lower_bound;
     std::optional<std::string> skill_order_choose_strategy;
     std::optional<std::vector<int>> specific_skill_order;
+    std::optional<std::string> music_chart;
+    std::optional<PyMicroOptions> micro_options;
     std::optional<PySaOptions> sa_options;
     std::optional<PyGaOptions> ga_options;
 
@@ -566,6 +596,10 @@ struct PyDeckRecommendOptions {
             result["skill_order_choose_strategy"] = skill_order_choose_strategy.value();
         if (specific_skill_order.has_value())
             result["specific_skill_order"] = specific_skill_order.value();
+        if (music_chart.has_value())
+            result["music_chart"] = music_chart.value();
+        if (micro_options.has_value())
+            result["micro_options"] = micro_options->to_dict();
         if (sa_options.has_value())
             result["sa_options"] = sa_options->to_dict();
         if (ga_options.has_value())
@@ -655,6 +689,10 @@ struct PyDeckRecommendOptions {
             options.skill_order_choose_strategy = dict["skill_order_choose_strategy"].cast<std::string>();
         if (dict.contains("specific_skill_order"))
             options.specific_skill_order = dict["specific_skill_order"].cast<std::vector<int>>();
+        if (dict.contains("music_chart"))
+            options.music_chart = dict["music_chart"].cast<std::optional<std::string>>();
+        if (dict.contains("micro_options"))
+            options.micro_options = PyMicroOptions::from_dict(dict["micro_options"].cast<py::dict>());
         if (dict.contains("sa_options"))
             options.sa_options = PySaOptions::from_dict(dict["sa_options"].cast<py::dict>());
         if (dict.contains("ga_options"))
@@ -752,6 +790,74 @@ struct PyRecommendSupportDeckCard {
     }
 };
 
+// 谱面精算结果
+struct PyChartScore {
+    int score = 0;
+    int score_min = 0;
+    int score_max = 0;
+    std::optional<int> micro_score;
+    std::optional<int> micro_score_max;
+
+    py::dict to_dict() const {
+        py::dict result;
+        result["score"] = score;
+        result["score_min"] = score_min;
+        result["score_max"] = score_max;
+        result["micro_score"] = micro_score;
+        result["micro_score_max"] = micro_score_max;
+        return result;
+    }
+    static PyChartScore from_dict(const py::dict& dict) {
+        PyChartScore result;
+        result.score = dict["score"].cast<int>();
+        result.score_min = dict["score_min"].cast<int>();
+        result.score_max = dict["score_max"].cast<int>();
+        result.micro_score = dict["micro_score"].cast<std::optional<int>>();
+        result.micro_score_max = dict["micro_score_max"].cast<std::optional<int>>();
+        return result;
+    }
+};
+
+// 谱面上的一个微操点
+struct PyMicroPoint {
+    double time = 0;
+    std::string note_type;
+    bool critical = false;
+    int skill_index = 0;
+    double aim_ms = 0;
+    double earliest_ms = 0;
+    double latest_ms = 0;
+    double success_rate = 0;
+    double skill_score = 0;
+
+    py::dict to_dict() const {
+        py::dict result;
+        result["time"] = time;
+        result["note_type"] = note_type;
+        result["critical"] = critical;
+        result["skill_index"] = skill_index;
+        result["aim_ms"] = aim_ms;
+        result["earliest_ms"] = earliest_ms;
+        result["latest_ms"] = latest_ms;
+        result["success_rate"] = success_rate;
+        result["skill_score"] = skill_score;
+        return result;
+    }
+    static PyMicroPoint from_dict(const py::dict& dict) {
+        PyMicroPoint point;
+        point.time = dict["time"].cast<double>();
+        point.note_type = dict["note_type"].cast<std::string>();
+        point.critical = dict["critical"].cast<bool>();
+        point.skill_index = dict["skill_index"].cast<int>();
+        point.aim_ms = dict["aim_ms"].cast<double>();
+        point.earliest_ms = dict["earliest_ms"].cast<double>();
+        point.latest_ms = dict["latest_ms"].cast<double>();
+        point.success_rate = dict["success_rate"].cast<double>();
+        point.skill_score = dict["skill_score"].cast<double>();
+        return point;
+    }
+};
+
 // 单个Deck推荐结果
 struct PyRecommendDeck {
     int score;
@@ -767,6 +873,7 @@ struct PyRecommendDeck {
     double event_bonus_rate;
     double support_deck_bonus_rate;
     double multi_live_score_up;
+    std::optional<PyChartScore> chart_score;
     std::vector<PyRecommendSupportDeckCard> support_deck_cards;
     std::vector<PyRecommendCard> cards;
 
@@ -785,6 +892,10 @@ struct PyRecommendDeck {
         result["event_bonus_rate"] = event_bonus_rate;
         result["support_deck_bonus_rate"] = support_deck_bonus_rate;
         result["multi_live_score_up"] = multi_live_score_up;
+        if (chart_score.has_value())
+            result["chart_score"] = chart_score->to_dict();
+        else
+            result["chart_score"] = py::none();
 
         py::list support_deck_card_list;
         for (const auto& card : support_deck_cards) {
@@ -815,6 +926,8 @@ struct PyRecommendDeck {
         deck.event_bonus_rate = dict["event_bonus_rate"].cast<double>();
         deck.support_deck_bonus_rate = dict["support_deck_bonus_rate"].cast<double>();
         deck.multi_live_score_up = dict["multi_live_score_up"].cast<double>();
+        if (dict.contains("chart_score") && !dict["chart_score"].is_none())
+            deck.chart_score = PyChartScore::from_dict(dict["chart_score"].cast<py::dict>());
 
         if (dict.contains("support_deck_cards")) {
             auto support_deck_card_list = dict["support_deck_cards"].cast<py::list>();
@@ -837,6 +950,11 @@ struct PyDeckRecommendResult {
     std::vector<PyRecommendDeck> decks;
     // 算法搜索耗时（毫秒），不含options/userdata解析与结果转换
     double cost_ms = 0.0;
+    // 分数系数的来源："chart"（谱面）或"music_metas"
+    std::string score_source = "music_metas";
+    // 传入的谱面无法使用的原因
+    std::optional<std::string> chart_error;
+    std::vector<PyMicroPoint> micro_points;
 
     py::dict to_dict() const {
         py::dict result;
@@ -846,6 +964,12 @@ struct PyDeckRecommendResult {
         }
         result["decks"] = deck_list;
         result["cost_ms"] = cost_ms;
+        result["score_source"] = score_source;
+        result["chart_error"] = chart_error;
+        py::list micro_point_list;
+        for (const auto& point : micro_points)
+            micro_point_list.append(point.to_dict());
+        result["micro_points"] = micro_point_list;
         return result;
     }
     static PyDeckRecommendResult from_dict(const py::dict& dict) {
@@ -856,6 +980,14 @@ struct PyDeckRecommendResult {
         }
         if (dict.contains("cost_ms")) {
             result.cost_ms = dict["cost_ms"].cast<double>();
+        }
+        if (dict.contains("score_source"))
+            result.score_source = dict["score_source"].cast<std::string>();
+        if (dict.contains("chart_error"))
+            result.chart_error = dict["chart_error"].cast<std::optional<std::string>>();
+        if (dict.contains("micro_points")) {
+            for (const auto& item : dict["micro_points"].cast<py::list>())
+                result.micro_points.push_back(PyMicroPoint::from_dict(item.cast<py::dict>()));
         }
         return result;
     }
@@ -985,6 +1117,7 @@ class SekaiDeckRecommend {
         int challengeLiveCharacterId = 0;
         DeckRecommendConfig config = {};
         DataProvider dataProvider = {};
+        std::optional<std::string> chartError = std::nullopt;
     };
 
     struct RegionDataSnapshot {
@@ -1488,6 +1621,29 @@ class SekaiDeckRecommend {
                     throw std::invalid_argument("specific_skill_order is required when skill_order_choose_strategy is specific.");
             }
 
+            // 谱面精算与微操
+            MicroTimingConfig micro_timing{};
+            if (pyoptions.micro_options.has_value()) {
+                const auto& micro = pyoptions.micro_options.value();
+                config.microTiming = micro.enabled.value_or(false);
+                micro_timing.fps = micro.fps.value_or(micro_timing.fps);
+                micro_timing.hitSigmaMs = micro.hit_sigma_ms.value_or(micro_timing.hitSigmaMs);
+                micro_timing.hitBiasMs = micro.hit_bias_ms.value_or(micro_timing.hitBiasMs);
+                micro_timing.successRate = micro.success_rate;
+                validateMicroTiming(micro_timing);
+            }
+            if (pyoptions.music_chart.has_value() && config.target != RecommendTarget::Mysekai) {
+                // 谱面用不了时退回歌曲数据的系数，原因写进结果
+                try {
+                    config.chartScorer = loadChartScorer(
+                        *options.dataProvider.masterData, config.musicId, config.musicDiff,
+                        pyoptions.music_chart.value(), micro_timing
+                    );
+                } catch (const std::invalid_argument& e) {
+                    options.chartError = e.what();
+                }
+            }
+
             // timeout
             if (pyoptions.timeout_ms.has_value()) {
                 config.timeout_ms = pyoptions.timeout_ms.value();
@@ -1637,6 +1793,15 @@ class SekaiDeckRecommend {
             py_deck.event_bonus_rate = deck.eventBonus.value_or(0);
             py_deck.support_deck_bonus_rate = deck.supportDeckBonus.value_or(0);
             py_deck.multi_live_score_up = deck.multiLiveScoreUp;
+            if (deck.chartScore.has_value()) {
+                py_deck.chart_score = PyChartScore{
+                    .score = deck.chartScore->score,
+                    .score_min = deck.chartScore->scoreMin,
+                    .score_max = deck.chartScore->scoreMax,
+                    .micro_score = deck.chartScore->microScore,
+                    .micro_score_max = deck.chartScore->microScoreMax,
+                };
+            }
             if (deck.supportDeckCards.has_value()) {
                 for (const auto& card : deck.supportDeckCards.value()) {
                     py_deck.support_deck_cards.push_back(PyRecommendSupportDeckCard{
@@ -1973,6 +2138,27 @@ public:
 
         auto ret = construct_result_to_py(result);
         ret.cost_ms = costMs;
+        ret.chart_error = options.chartError;
+        const auto& config = options.config;
+        if (config.chartScorer) {
+            ret.score_source = "chart";
+            if (config.microTiming && !Enums::LiveType::isAuto(options.liveType)) {
+                const bool multi = Enums::LiveType::isMulti(options.liveType);
+                for (const auto& point : config.chartScorer->getMicroPoints()) {
+                    ret.micro_points.push_back(PyMicroPoint{
+                        .time = point.time,
+                        .note_type = point.noteType,
+                        .critical = point.critical,
+                        .skill_index = point.skillSlot,
+                        .aim_ms = point.aimMs,
+                        .earliest_ms = point.earliestMs,
+                        .latest_ms = point.latestMs,
+                        .success_rate = point.successRate,
+                        .skill_score = multi ? point.skillScoreMulti : point.skillScore,
+                    });
+                }
+            }
+        }
         return ret;
     }
 
@@ -2091,6 +2277,17 @@ PYBIND11_MODULE(sekai_deck_recommend, m) {
         .def_readwrite("base_mutation_rate", &PyGaOptions::base_mutation_rate)
         .def_readwrite("no_improve_iter_to_mutation_rate", &PyGaOptions::no_improve_iter_to_mutation_rate);
     
+    py::class_<PyMicroOptions>(m, "DeckRecommendMicroOptions")
+        .def(py::init<>())
+        .def(py::init<const PyMicroOptions&>())
+        .def("to_dict", &PyMicroOptions::to_dict)
+        .def_static("from_dict", &PyMicroOptions::from_dict)
+        .def_readwrite("enabled", &PyMicroOptions::enabled)
+        .def_readwrite("fps", &PyMicroOptions::fps)
+        .def_readwrite("hit_sigma_ms", &PyMicroOptions::hit_sigma_ms)
+        .def_readwrite("hit_bias_ms", &PyMicroOptions::hit_bias_ms)
+        .def_readwrite("success_rate", &PyMicroOptions::success_rate);
+
     py::class_<PyDeckRecommendOptions>(m, "DeckRecommendOptions")
         .def(py::init<>())
         .def(py::init<const PyDeckRecommendOptions&>())
@@ -2142,6 +2339,8 @@ PYBIND11_MODULE(sekai_deck_recommend, m) {
         .def_readwrite("multi_live_score_up_lower_bound", &PyDeckRecommendOptions::multi_live_score_up_lower_bound)
         .def_readwrite("skill_order_choose_strategy", &PyDeckRecommendOptions::skill_order_choose_strategy)
         .def_readwrite("specific_skill_order", &PyDeckRecommendOptions::specific_skill_order)
+        .def_readwrite("music_chart", &PyDeckRecommendOptions::music_chart)
+        .def_readwrite("micro_options", &PyDeckRecommendOptions::micro_options)
         .def_readwrite("sa_options", &PyDeckRecommendOptions::sa_options)
         .def_readwrite("ga_options", &PyDeckRecommendOptions::ga_options);
 
@@ -2178,6 +2377,32 @@ PYBIND11_MODULE(sekai_deck_recommend, m) {
         .def_readwrite("after_training", &PyRecommendSupportDeckCard::after_training)
         .def_readwrite("default_image", &PyRecommendSupportDeckCard::default_image);
 
+    py::class_<PyChartScore>(m, "ChartScore")
+        .def(py::init<>())
+        .def(py::init<const PyChartScore&>())
+        .def("to_dict", &PyChartScore::to_dict)
+        .def_static("from_dict", &PyChartScore::from_dict)
+        .def_readwrite("score", &PyChartScore::score)
+        .def_readwrite("score_min", &PyChartScore::score_min)
+        .def_readwrite("score_max", &PyChartScore::score_max)
+        .def_readwrite("micro_score", &PyChartScore::micro_score)
+        .def_readwrite("micro_score_max", &PyChartScore::micro_score_max);
+
+    py::class_<PyMicroPoint>(m, "MicroPoint")
+        .def(py::init<>())
+        .def(py::init<const PyMicroPoint&>())
+        .def("to_dict", &PyMicroPoint::to_dict)
+        .def_static("from_dict", &PyMicroPoint::from_dict)
+        .def_readwrite("time", &PyMicroPoint::time)
+        .def_readwrite("note_type", &PyMicroPoint::note_type)
+        .def_readwrite("critical", &PyMicroPoint::critical)
+        .def_readwrite("skill_index", &PyMicroPoint::skill_index)
+        .def_readwrite("aim_ms", &PyMicroPoint::aim_ms)
+        .def_readwrite("earliest_ms", &PyMicroPoint::earliest_ms)
+        .def_readwrite("latest_ms", &PyMicroPoint::latest_ms)
+        .def_readwrite("success_rate", &PyMicroPoint::success_rate)
+        .def_readwrite("skill_score", &PyMicroPoint::skill_score);
+
     py::class_<PyRecommendDeck>(m, "RecommendDeck")
         .def(py::init<>())
         .def(py::init<const PyRecommendDeck&>())
@@ -2196,6 +2421,7 @@ PYBIND11_MODULE(sekai_deck_recommend, m) {
         .def_readwrite("event_bonus_rate", &PyRecommendDeck::event_bonus_rate)
         .def_readwrite("support_deck_bonus_rate", &PyRecommendDeck::support_deck_bonus_rate)
         .def_readwrite("multi_live_score_up", &PyRecommendDeck::multi_live_score_up)
+        .def_readwrite("chart_score", &PyRecommendDeck::chart_score)
         .def_readwrite("support_deck_cards", &PyRecommendDeck::support_deck_cards)
         .def_readwrite("cards", &PyRecommendDeck::cards);
     
@@ -2205,7 +2431,10 @@ PYBIND11_MODULE(sekai_deck_recommend, m) {
         .def("to_dict", &PyDeckRecommendResult::to_dict)
         .def_static("from_dict", &PyDeckRecommendResult::from_dict)
         .def_readwrite("decks", &PyDeckRecommendResult::decks)
-        .def_readwrite("cost_ms", &PyDeckRecommendResult::cost_ms);
+        .def_readwrite("cost_ms", &PyDeckRecommendResult::cost_ms)
+        .def_readwrite("score_source", &PyDeckRecommendResult::score_source)
+        .def_readwrite("chart_error", &PyDeckRecommendResult::chart_error)
+        .def_readwrite("micro_points", &PyDeckRecommendResult::micro_points);
 
     py::class_<SekaiDeckRecommend>(m, "SekaiDeckRecommend")
         .def(py::init<>())

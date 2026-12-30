@@ -83,6 +83,25 @@ export interface GaOptions {
   no_improve_iter_to_mutation_rate?: number
 }
 
+/**
+ * Micro-timing: notes just outside a skill window are deliberately hit early or late so that
+ * they are settled inside it, still Perfect. A failed attempt counts as no gain. Needs
+ * music_chart; ignored for auto live. Multi live is supported for the room owner, whose skill
+ * windows (teammates' skills included) open on time; those of the other players open later.
+ */
+export interface MicroOptions {
+  /** Add the expected gain to the scores; default false. */
+  enabled?: boolean
+  /** Actual frame rate of the game in [20, 1000]; default 120. */
+  fps?: number
+  /** Random spread (standard deviation) of the hits in [0, 1000]; default 13. */
+  hit_sigma_ms?: number
+  /** Systematic error left after aiming in [-1000, 1000], negative is early; default 0. */
+  hit_bias_ms?: number
+  /** Success rate of every micro point in [0, 1]; overrides the three options above. */
+  success_rate?: number
+}
+
 export interface RecommendOptions {
   region: SekaiRegion
   live_type: LiveType
@@ -128,6 +147,12 @@ export interface RecommendOptions {
   multi_live_score_up_lower_bound?: number
   skill_order_choose_strategy?: SkillOrderChooseStrategy
   specific_skill_order?: number[]
+  /**
+   * Content of the official SUS chart of music_id and music_diff. Scores are then computed from
+   * the chart instead of the music metas; see chart_error of the result if it cannot be used.
+   */
+  music_chart?: string
+  micro_options?: MicroOptions
   timeout_ms?: number
   rarity_1_config?: CardConfig
   rarity_2_config?: CardConfig
@@ -292,6 +317,45 @@ export interface RecommendCard {
   has_canvas_bonus: boolean
 }
 
+/** Live score computed from the chart: exact for solo and challenge live, an estimate for multi and auto live. */
+export interface ChartScore {
+  /** Every note Perfect, no micro-timing, for the requested skill order strategy. */
+  score: number
+  /** Worst and best skill order; same as score for a specific order. */
+  score_min: number
+  score_max: number
+  /** Including the expected micro-timing gain; null when micro-timing is off. */
+  micro_score: number | null
+  /** If every micro point succeeds; null when micro-timing is off. */
+  micro_score_max: number | null
+}
+
+/** A note that can be moved into a skill window. Times in ms are relative to the note, negative is early. */
+export interface MicroPoint {
+  /** Chart time of the note in seconds. */
+  time: number
+  note_type:
+    | "normal"
+    | "long"
+    | "long_end"
+    | "flick"
+    | "long_end_flick"
+    | "friction"
+    | "friction_long"
+    | "friction_long_end"
+    | "friction_flick"
+  critical: boolean
+  /** Skill activation (0-5) whose window the note is moved into. */
+  skill_index: number
+  aim_ms: number
+  earliest_ms: number
+  /** Exclusive. */
+  latest_ms: number
+  success_rate: number
+  /** Score gained on success = skill_score * total power * 4 * skill score up / 100. */
+  skill_score: number
+}
+
 export interface RecommendDeck {
   score: number
   live_score: number
@@ -306,6 +370,8 @@ export interface RecommendDeck {
   event_bonus_rate: number
   support_deck_bonus_rate: number
   multi_live_score_up: number
+  /** null without a usable music_chart; otherwise score and live_score are based on it. */
+  chart_score: ChartScore | null
   support_deck_cards?: WorldBloomSupportCard[]
   cards: RecommendCard[]
 }
@@ -314,6 +380,11 @@ export interface RecommendResult {
   decks: RecommendDeck[]
   /** Wall-clock time of the search algorithm itself in milliseconds (excludes option/user-data parsing and result serialization). */
   cost_ms: number
+  score_source: "music_metas" | "chart"
+  /** Why the given music_chart could not be used. */
+  chart_error: string | null
+  /** Micro points of the chart when micro-timing is enabled. */
+  micro_points: MicroPoint[]
 }
 
 /** Immutable, reusable user-data snapshot bound to one engine, region, and master-data generation. */

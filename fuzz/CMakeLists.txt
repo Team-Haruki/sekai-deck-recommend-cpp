@@ -2,7 +2,7 @@
 # Each harness links the engine (sekai_engine, built with -fsanitize=fuzzer-no-link
 # plus SEKAI_SANITIZE) and compiles the wasm JSON binding natively through the
 # emscripten shim in fuzz/shim.
-set(SEKAI_FUZZ_HARNESSES fuzz_userdata fuzz_masterdata fuzz_options fuzz_musicmetas)
+set(SEKAI_FUZZ_HARNESSES fuzz_userdata fuzz_masterdata fuzz_options fuzz_musicmetas fuzz_chart)
 foreach(h IN LISTS SEKAI_FUZZ_HARNESSES)
     add_executable(${h} ${h}.cpp)
     target_include_directories(${h} PRIVATE

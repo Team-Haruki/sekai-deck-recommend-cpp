@@ -209,7 +209,7 @@ def master_data():
     ]
     d["musics"] = [{"id": 1, "publishedAt": 0}, {"id": 2, "publishedAt": 0}]
     d["musicDifficulties"] = [
-        {"id": m * 10 + n, "musicId": m, "musicDifficulty": diff, "playLevel": 10 + 5 * n, "totalNoteCount": 100 * (n + 1)}
+        {"id": m * 10 + n, "musicId": m, "musicDifficulty": diff, "playLevel": 10 + 5 * n, "totalNoteCount": 100 * (n + 1) if m == 1 else 0}
         for m in (1, 2) for n, diff in enumerate(("easy", "normal", "hard", "expert", "master"))
     ]
     d["musicVocals"] = [{"id": 1, "musicId": 1, "characters": [{"characterType": "game_character", "characterId": 1}]}]
@@ -284,6 +284,18 @@ def user_data(card_ids=tuple(CARDS), compact=False):
     }
 
 
+def sus_chart():
+    """120 BPM, six skills, a note at the end of every skill window, long notes, trace, flick and Fever."""
+    lines = ['#TITLE "synthetic"', '#REQUEST "ticks_per_beat 480"', '#00002: 4', '#BPM01: 120', '#BPM02: 90.5',
+             '#00008: 01', '#02408: 0002', "#TIL00: \"0'0:1.0, 4'960:0.5, 5'0:1.0\"", '#0061f: 11', '#0101f: 21']
+    for k in range(6):
+        bar = 4 * k + 1
+        lines += [f'#{bar:03d}10: 41', f'#{bar + 1:03d}12: 11002161', f'#{bar + 1:03d}54: 11003141',
+                  f'#{bar + 2:03d}12: 0011', f'#{bar + 1:03d}36a: 12003252', f'#{bar + 2:03d}36a: 00220000',
+                  f'#{bar + 2:03d}16: 0051', f'#{bar + 2:03d}56: 0011']
+    return '\n'.join(lines) + '\n'
+
+
 def options_seeds():
     base = {"region": "jp", "music_id": 1, "music_diff": "expert", "limit": 3, "timeout_ms": 50}
     fixed_ga = {"ga_options": {"seed": 1, "max_iter": 5, "pop_size": 20, "parent_size": 4, "elite_size": 1}}
@@ -308,6 +320,10 @@ def options_seeds():
                            "skill_order_choose_strategy": "specific", "specific_skill_order": [4, 3, 2, 1, 0],
                            "multi_live_teammate_score_up": 200, "multi_live_teammate_power": 250000,
                            "algorithm": "dfs"},
+        "chart_micro": {"live_type": "solo", "event_id": MARATHON, "algorithm": "xbb", "music_id": 2,
+                        "music_chart": sus_chart(), "micro_options": {"enabled": True, "fps": 60, "hit_bias_ms": -4}},
+        "chart_multi": {"live_type": "multi", "event_id": MARATHON, "algorithm": "dfs", "music_id": 2,
+                        "music_chart": sus_chart(), "micro_options": {"enabled": True, "success_rate": 0.9}},
         "custom_bonus": {"live_type": "multi", "event_type": "marathon", "custom_bonus_attr": "cute",
                          "custom_bonus_character_ids": [1, 21],
                          "custom_bonus_character_support_units": {"21": "light_sound"}, "algorithm": "dfs",
@@ -374,6 +390,11 @@ def main():
 
     write_json(CORPUS / "musicmetas" / "metas.json", music_metas())
     write_json(CORPUS / "musicmetas" / "one.json", music_metas()[3:4])
+
+    # chart harness: <1 byte timing options><SUS text>
+    chart = CORPUS / "chart" / "synthetic.bin"
+    chart.parent.mkdir(parents=True, exist_ok=True)
+    chart.write_bytes(b"\x6d" + sus_chart().encode())
 
 
 if __name__ == "__main__":

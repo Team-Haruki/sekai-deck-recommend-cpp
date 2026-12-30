@@ -27,7 +27,8 @@ change live automation behavior downstream.
 - `src/deck-information/`: fixed deck lookup and deck power aggregation.
 - `src/card-information/`: card detail, power, skill, and image state logic.
 - `src/live-score/`: live score, skill ordering, multi-live active bonus,
-  and fixed-live timing calculations.
+  and fixed-live timing calculations; the SUS chart parser (`chart-parser.*`) and
+  chart-based scoring with micro-timing (`chart-scorer.*`).
 - `src/event-point/`: event point and event bonus calculations.
 - `src/data-provider/`: static data, masterdata, music metas, and userdata
   loading.
@@ -285,6 +286,14 @@ the deck-service integration build:
 - `src/data-provider/user-data.cpp` and `src/user-data/*`: downstream runtime
   userdata compatibility.
 - `src/card-information/*`: power breakdowns and card state normalization.
+- `src/live-score/chart-parser.*` and `chart-scorer.*`: they reproduce the game client
+  bit for bit (binary32 at every step, stable ordering, CRLF-dependent speed changes), and
+  the scores were checked against real plays. Keep the `f32::` helpers and the order of
+  operations. After a change, compare notes and scores with the reference implementation
+  on the whole local chart library; the synthetic chart in `tests/test_binding_chart.py`
+  is too small to catch a rounding difference.
+- `src/deck-recommend/recommend-chart-score.cpp`: re-ranks `limit + 50` searched decks by
+  the replayed score. The search itself must use the same coefficients (`applyTo`).
 - `src/deck-recommend/find-best-cards-xbb.cpp`: every bound has to hold for
   every request shape, or XBB silently drops better decks. The shapes that have
   gone wrong are a fixed leader in solo or auto live (another member can out-skill
