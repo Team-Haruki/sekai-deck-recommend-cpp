@@ -115,6 +115,10 @@ changing a bound, check that a short `limit` returns the head of the list from
 a `limit` above the number of decks, as `XbbSkillSlotBoundTests` does. See
 "High-Risk Areas" in AGENTS.md.
 
+`src/live-score/chart-parser.*` and `chart-scorer.*` reproduce the game client bit for
+bit: keep the `f32::` helpers and the order of operations, and compare the whole local
+chart library with the reference implementation after a change.
+
 ## Safety Checks (sanitizers, fuzzing, hardening)
 
 Commands and details are in `tools/bench/README.md` (加固、消毒器与 fuzz):

@@ -37,6 +37,21 @@ int EventCalculator::getEventPoint(int liveType, int eventType, int selfScore, d
     }
 }
 
+int EventCalculator::getDeckEventPoint(
+    const DeckDetail &deckDetail, double eventRate, int liveType, int eventType, int liveScore)
+{
+    auto deckBonus = deckDetail.eventBonus;
+    if (!Enums::LiveType::isChallenge(liveType) && !deckBonus.has_value())
+        throw std::runtime_error("Deck bonus is undefined");
+
+    auto supportDeckBonus = deckDetail.supportDeckBonus;
+    if (eventType == Enums::EventType::world_bloom && !supportDeckBonus.has_value())
+        throw std::runtime_error("Support deck bonus is undefined");
+
+    return this->getEventPoint(liveType, eventType, liveScore, eventRate,
+        deckBonus.value_or(0) + supportDeckBonus.value_or(0));
+}
+
 Score EventCalculator::getDeckScoreAndEventPoint(
     const DeckDetail &deckDetail, 
     const MusicMeta &musicMeta, 
@@ -48,21 +63,12 @@ Score EventCalculator::getDeckScoreAndEventPoint(
     std::optional<int> multiTeammatePower
 )
 {
-    auto deckBonus = deckDetail.eventBonus;
-    if (!Enums::LiveType::isChallenge(liveType) && !deckBonus.has_value()) 
-        throw std::runtime_error("Deck bonus is undefined");
-
-    auto supportDeckBonus = deckDetail.supportDeckBonus;
-    if (eventType == Enums::EventType::world_bloom && !supportDeckBonus.has_value()) 
-        throw std::runtime_error("Support deck bonus is undefined");
-
     auto liveScore = this->liveCalculator.getLiveScoreByDeck(
         deckDetail, musicMeta, liveType, 
         liveSkillOrder, specificSkillOrder,
         multiTeammateScoreUp, multiTeammatePower
     );
-    auto eventPoint = this->getEventPoint(liveType, eventType, liveScore, musicMeta.event_rate,
-        deckBonus.value_or(0) + supportDeckBonus.value_or(0));
+    auto eventPoint = this->getDeckEventPoint(deckDetail, musicMeta.event_rate, liveType, eventType, liveScore);
 
     Score ret{};
     ret.score = eventPoint;

@@ -153,6 +153,34 @@ class DeckRecommendGaOptions:
         ...
 
 
+class DeckRecommendMicroOptions:
+    """
+    Micro-timing options: some notes just outside a skill window are deliberately hit
+    early or late so that they are settled inside it, while still being Perfect.
+    A failed attempt is counted as no gain. Needs music_chart; ignored for auto live.
+    Multi live is supported for the room owner, whose skill windows (teammates' skills
+    included) open on time; those of the other players open later by the network delay.
+    Attributes:
+        enabled (bool): Whether to add the expected gain to the scores, default is False
+        fps (float): Actual frame rate of the game in [20, 1000], default is 120
+        hit_sigma_ms (float): Random spread (standard deviation) of the hits in [0, 1000], default is 13
+        hit_bias_ms (float): Systematic error left after aiming in [-1000, 1000], negative is early, default is 0
+        success_rate (float): Success rate of every micro point in [0, 1]. Overrides the
+            three options above, default is None (estimated for each point)
+    """
+    enabled: Optional[bool]
+    fps: Optional[float]
+    hit_sigma_ms: Optional[float]
+    hit_bias_ms: Optional[float]
+    success_rate: Optional[float]
+
+    def to_dict(self) -> Dict[str, Any]:
+        ...
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> 'DeckRecommendMicroOptions':
+        ...
+
+
 class DeckRecommendOptions:
     """
     Deck recommend options
@@ -219,6 +247,12 @@ class DeckRecommendOptions:
         multi_live_score_up_lower_bound (float): Lower bound of multi live score up, only available when live_type is "multi", default is 0
         skill_order_choose_strategy (str): Strategy for skill order choose in ["average", "max", "min", "specific"], default is "average"
         specific_skill_order (List[int]): Specific skill order starting from 0, only required when skill_order_choose_strategy is "specific", default is None
+        music_chart (str): Content of the official SUS chart of music_id and music_diff, default is None.
+            Scores are then computed from the chart instead of the music metas, and solo and
+            challenge live scores are replayed note by note (all Perfect) for every skill order.
+            If the chart cannot be used, the music metas are used and `chart_error` of the result
+            tells the reason. Ignored for mysekai.
+        micro_options (DeckRecommendMicroOptions): Micro-timing options, only used with music_chart
         sa_options (DeckRecommendSaOptions): Simulated annealing options
         ga_options (DeckRecommendGaOptions): Genetic algorithm options
     """
@@ -268,6 +302,8 @@ class DeckRecommendOptions:
     multi_live_score_up_lower_bound: Optional[float]
     skill_order_choose_strategy: Optional[str]
     specific_skill_order: Optional[List[int]]
+    music_chart: Optional[Union[str, bytes]]
+    micro_options: Optional[DeckRecommendMicroOptions]
     sa_options: Optional[DeckRecommendSaOptions]
     ga_options: Optional[DeckRecommendGaOptions]
 
@@ -319,6 +355,63 @@ class RecommendCard:
         ...
 
 
+class ChartScore:
+    """
+    Live score computed from the chart, for the requested skill order strategy.
+    It is exact for solo and challenge live, and an estimate for multi and auto live.
+    Attributes:
+        score (int): Live score with every note Perfect and no micro-timing
+        score_min (int): Score of the worst skill order (same as score for a specific order)
+        score_max (int): Score of the best skill order (same as score for a specific order)
+        micro_score (Optional[int]): Score including the expected micro-timing gain
+        micro_score_max (Optional[int]): Score if every micro point succeeds
+    """
+    score: int
+    score_min: int
+    score_max: int
+    micro_score: Optional[int]
+    micro_score_max: Optional[int]
+
+    def to_dict(self) -> Dict[str, Any]:
+        ...
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> 'ChartScore':
+        ...
+
+
+class MicroPoint:
+    """
+    A note that can be moved into a skill window
+    Attributes:
+        time (float): Chart time of the note in seconds
+        note_type (str): One of ["normal", "long", "long_end", "flick", "long_end_flick",
+            "friction", "friction_long", "friction_long_end", "friction_flick"]
+        critical (bool): Whether the note is critical
+        skill_index (int): Skill activation (0-5) whose window the note is moved into
+        aim_ms (float): Hit time to aim at, relative to the note; negative is early
+        earliest_ms (float): Start of the settle times that count, relative to the note
+        latest_ms (float): End (exclusive) of the settle times that count
+        success_rate (float): Probability of success
+        skill_score (float): Score gained on success is
+            skill_score * total power * 4 * skill score up / 100
+    """
+    time: float
+    note_type: str
+    critical: bool
+    skill_index: int
+    aim_ms: float
+    earliest_ms: float
+    latest_ms: float
+    success_rate: float
+    skill_score: float
+
+    def to_dict(self) -> Dict[str, Any]:
+        ...
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> 'MicroPoint':
+        ...
+
+
 class RecommendDeck:
     """
     Deck recommendation result
@@ -336,6 +429,8 @@ class RecommendDeck:
         event_bonus_rate (float): Event bonus rate of the deck
         support_deck_bonus_rate (float): Support deck bonus rate of the deck
         multi_live_score_up (float): final score up of the deck in multi live
+        chart_score (Optional[ChartScore]): Scores computed from the chart, None without a usable music_chart.
+            `score` and `live_score` above are then based on it (including the expected micro-timing gain if enabled)
         support_deck_cards (List[RecommendSupportDeckCard]): World bloom support deck cards for this deck
         cards (List[RecommendCard]): List of recommended cards in the deck
     """
@@ -352,6 +447,7 @@ class RecommendDeck:
     event_bonus_rate: float
     support_deck_bonus_rate: float
     multi_live_score_up: float
+    chart_score: Optional[ChartScore]
     support_deck_cards: List['RecommendSupportDeckCard']
     cards: List[RecommendCard]
 
@@ -396,9 +492,18 @@ class DeckRecommendResult:
         decks (List[RecommendDeck]): List of recommended decks
         cost_ms (float): Wall-clock time of the search algorithm itself in
             milliseconds (excludes option/user-data parsing and result conversion)
+        score_source (str): "chart" if the scores come from music_chart, otherwise "music_metas"
+        chart_error (Optional[str]): Why the given music_chart could not be used
+        chart_error_code (Optional[str]): "parse_failed", "music_not_found" (the master data does not
+            have this music difficulty) or "note_count_mismatch"; None without chart_error
+        micro_points (List[MicroPoint]): Micro points of the chart when micro-timing is enabled
     """
     decks: List[RecommendDeck]
     cost_ms: float
+    score_source: str
+    chart_error: Optional[str]
+    chart_error_code: Optional[str]
+    micro_points: List[MicroPoint]
 
     def to_dict(self) -> Dict[str, Any]:
         ...

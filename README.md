@@ -61,6 +61,7 @@ If you are not using uv, `pip install -e . -v` remains supported.
 ```python
 from sekai_deck_recommend_cpp import (
     SekaiDeckRecommend, 
+    DeckRecommendMicroOptions,
     DeckRecommendOptions,
     DeckRecommendSingleCardConfig,
 )
@@ -114,6 +115,46 @@ result = sekai_deck_recommend.recommend(options)
 
 For more details of options, please refer the docstring of `sekai_deck_recommend.DeckRecommendOptions`
 
+### Scoring from the chart
+
+By default scores come from the coefficients in the music metas. Pass the official SUS
+chart of the song to compute them from the chart itself:
+
+```python
+options.live_type = "solo"
+options.music_chart = open("path/to/0074_01/expert.txt", encoding="utf-8", newline="").read()
+
+# optional: also count the expected gain of micro-timing
+options.micro_options = DeckRecommendMicroOptions.from_dict({
+    "enabled": True,       # default False
+    "fps": 120,            # actual frame rate of the game
+    "hit_sigma_ms": 13,    # random spread of the hits
+    "hit_bias_ms": 0,      # systematic error left after aiming, negative is early
+    # "success_rate": 0.9, # one rate for every micro point, overrides the three above
+})
+
+result = sekai_deck_recommend.recommend(options)
+print(result.score_source, result.chart_error)      # "chart" None
+print(result.decks[0].chart_score.to_dict())
+print([point.to_dict() for point in result.micro_points])
+```
+
+- Solo and challenge live scores are replayed note by note with every note Perfect, for
+  every skill order, and match the game exactly. Event points are computed for each order
+  and then averaged, and the decks are sorted again by the result. Multi and auto live use
+  the chart's coefficients and remain estimates.
+- Micro-timing hits notes just outside a skill window early or late so that they are
+  settled inside it, still Perfect. A failed attempt counts as no gain. With it enabled,
+  `score` and `live_score` include the expected gain; `chart_score` lists the plain score,
+  the expected one and the one with every attempt successful. Multi live is supported for
+  the room owner, whose skill windows (teammates' skills included) open on time; those of
+  the other players open later by the network delay.
+- If the chart cannot be used (malformed, or its note count does not match the master
+  data), the music metas are used and `chart_error` tells why. `chart_error_code` is one of
+  `parse_failed`, `music_not_found` and `note_count_mismatch`.
+- Keep the line endings of the chart file: the game reads the last speed change only from
+  CRLF files.
+
 ### Exact live score
 
 `calculate_exact_live` (Python) / `calculateExactLive` (wasm) scores a parsed
@@ -149,6 +190,9 @@ of crashing, and share these limits:
 - `limit` in [1, 10000], `ga_options.pop_size` in [1, 1000000],
   `ga_options.parent_size` in [1, pop_size], `target_bonus_list` entries in
   [0, 100000]; floating-point options must be finite
+- `micro_options`: `fps` in [20, 1000], `hit_sigma_ms` in [0, 1000], `hit_bias_ms` in
+  [-1000, 1000], `success_rate` in [0, 1]. A `music_chart` above 16 MiB or 200000 notes is
+  reported in `chart_error` instead
 - `calculate_exact_live` power in [1, 10000000], `play_level` in [1, 100]
 - `update_*` / user-data loads are all-or-nothing: a failed load keeps the
   previously loaded data

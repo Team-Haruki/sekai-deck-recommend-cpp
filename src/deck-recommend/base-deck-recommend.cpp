@@ -241,12 +241,13 @@ BestPermutationResult BaseDeckRecommend::getBestPermutation(
 }
 
 
-std::vector<RecommendDeck> BaseDeckRecommend::recommendHighScoreDeck(
+std::vector<RecommendDeck> BaseDeckRecommend::searchHighScoreDeck(
     const std::vector<UserCard> &userCards,
-    ScoreFunction scoreFunc,
+    const ScoreFunction &scoreFunc,
     const DeckRecommendConfig &config,
     int liveType,
-    const EventConfig &eventConfig)
+    const EventConfig &eventConfig,
+    const MusicMeta &musicMeta)
 {
     // 绑定层/deck-service桥各自校验选项；引擎入口再兜底一次，避免越界写定长数组
     if (config.member < 1 || config.member > 5)
@@ -280,8 +281,6 @@ std::vector<RecommendDeck> BaseDeckRecommend::recommendHighScoreDeck(
     // 挑战live不允许指定固定角色
     if (Enums::LiveType::isChallenge(liveType) && requiredCharacters.size())
         throw std::runtime_error("Cannot set fixed characters in challenge live");
-
-    auto musicMeta = this->liveCalculator.getMusicMeta(config.musicId, config.musicDiff);
 
     auto areaItemLevels = areaItemService.getAreaItemLevels();
     auto& cardEpisodes = this->dataProvider.masterData->cardEpisodes;

@@ -29,6 +29,9 @@ std::vector<RecommendDeck> EventDeckRecommend::recommendEventDeck(int eventId, i
         ), 
         cfg,
         liveType, 
-        eventConfig
+        eventConfig,
+        [&, liveType](const DeckDetail& deck, double eventRate, int liveScore) {
+            return this->eventCalculator.getDeckEventPoint(deck, eventRate, liveType, eventConfig.eventType, liveScore);
+        }
     );
 }

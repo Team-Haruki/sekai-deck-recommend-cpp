@@ -43,6 +43,9 @@ public:
         int life = 1000
     );
 
+    // 由live分数计算卡组获得的活动PT
+    int getDeckEventPoint(const DeckDetail& deckDetail, double eventRate, int liveType, int eventType, int liveScore);
+
     /**
      * 获得卡组分数和活动点数
      * @param deckDetail 卡组

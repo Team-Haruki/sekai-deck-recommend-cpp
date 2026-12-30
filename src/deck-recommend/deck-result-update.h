@@ -26,6 +26,15 @@ constexpr double SCORE_MAX = 10000000;
 constexpr double POWER_MAX = 500000;
 constexpr double SKILL_MAX = 500 * 10;  // 实效可能有一位小数点
 
+// 用谱面文件算出的live分数，按请求的技能顺序取最好/最差/平均/指定
+struct ChartScoreDetail {
+    int score = 0;          // 没有微操
+    int scoreMin = 0;       // 最差、最好的技能顺序；指定顺序时与score相同
+    int scoreMax = 0;
+    std::optional<int> microScore = std::nullopt;       // 计入微操的期望收益
+    std::optional<int> microScoreMax = std::nullopt;    // 微操全部成功
+};
+
 struct RecommendDeck : DeckDetail {
     // 实际分数或pt
     int score;
@@ -35,6 +44,8 @@ struct RecommendDeck : DeckDetail {
     double targetValue;
     // Mysekai活动点数
     int mysekaiEventPoint;
+    // 谱面精算结果（传入谱面时）
+    std::optional<ChartScoreDetail> chartScore = std::nullopt;
 
     RecommendDeck() = default;
 
