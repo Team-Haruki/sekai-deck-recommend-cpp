@@ -68,6 +68,12 @@ class ExactLiveTests(unittest.TestCase):
         self.assertEqual(self.scores(score, [120])[:6], [132000.0] * 5 + [60000.0])
         self.assertEqual(self.scores(score, [0])[:6], [60000.0] * 6)
 
+    def test_skill_beyond_float32_range_is_rejected(self):
+        for skill in (1e38, 1e300):
+            with self.subTest(skill=skill):
+                with self.assertRaisesRegex(ValueError, "skills are too large"):
+                    self.calculate(chart(range(20), skills=[0]), [skill])
+
     def test_overlapping_skills_add_up(self):
         detail = self.calculate(chart(range(20), skills=[0, 3]), [100, 120])
         self.assertEqual(

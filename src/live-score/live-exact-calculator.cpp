@@ -161,6 +161,9 @@ LiveExactDetail LiveExactCalculator::calculate(
         });
         noteTotal += score;
     }
+    if (!std::isfinite(noteTotal)) {
+        throw std::invalid_argument("skills are too large: the score is out of float32 range");
+    }
     detail.total = std::floor(noteTotal);
 
     if (Enums::LiveType::isMulti(liveType)) {
