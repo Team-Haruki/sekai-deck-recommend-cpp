@@ -1,8 +1,8 @@
 # AGENTS.md
 
 This file applies to the entire `sekai-deck-recommend-cpp` repository and is
-the single source of truth for it. The same engineering rules also live in
-`.github/copilot-instructions.md` — keep both in sync when changing guidance.
+the single source of truth for it. `CLAUDE.md` imports this file and
+`.github/copilot-instructions.md` points to it.
 
 ## Project Overview
 
@@ -240,6 +240,9 @@ Release notes are written in English and follow the org standard
 - Masterdata, music metas, userdata parsing, and the wasm binding's JSON-in /
   JSON-out payloads go through yyjson via `src/common/collection-utils.h`.
 - Prefer small, behavior-focused changes over broad refactors.
+- Do not rewrite scoring, event bonus, support deck, or skill order logic unless
+  the task explicitly requires it.
+- Prefer clear validation errors for malformed options and missing userdata.
 - Preserve existing enum mapping and validation behavior unless a caller-visible
   migration is intentional.
 - Treat production userdata as object/dictionary shaped. Do not add runtime API
